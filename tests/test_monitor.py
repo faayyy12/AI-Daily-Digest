@@ -1,0 +1,266 @@
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+import digest
+from conftest import FakeResponse, gemini_reply
+from digestlib import models, monitor
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SAMPLE = ROOT / "fixtures" / "monitor-sample.json"
+ATTRIBUTION = ROOT / "fixtures" / "monitor-attribution.json"
+
+
+@pytest.fixture
+def fixture_data():
+    return json.loads(SAMPLE.read_text(encoding="utf-8"))
+
+
+def read_output(folder):
+    return (json.loads((folder / "verdicts.json").read_text(encoding="utf-8")),
+            (folder / "preview.html").read_text(encoding="utf-8"))
+
+
+def run_fixture(tmp_path, data, config=None):
+    fixture = tmp_path / "fixture.json"
+    fixture.write_text(json.dumps(data), encoding="utf-8")
+    output = tmp_path / "report"
+    exit_code = monitor.preview(config or ROOT / "monitor-topic.json", fixture, output)
+    audit, html = read_output(output)
+    return exit_code, audit, html
+
+
+def test_sample_cli_preserves_original_link_and_logs_all_verdicts(monkeypatch, tmp_path):
+    monkeypatch.chdir(ROOT)
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.setattr(models, "GEMINI_API_KEY", None)
+    assert digest.cli(["--monitor", "--fixture", str(SAMPLE), "--output-dir", str(tmp_path)]) == 0
+    audit, html = read_output(tmp_path)
+    assert audit["outcome"] == "Complete"
+    assert audit["sample_data"] is True
+    assert audit["counts"] == {"relevant": 1, "irrelevant": 1, "insufficient_evidence": 1,
+                              "included": 1, "classification_errors": 0}
+    relevant, irrelevant, uncertain = audit["articles"]
+    assert relevant["date_status"] == "estimated"
+    assert relevant["evidence_passage"] == 1
+    assert uncertain["date_status"] == "unavailable"
+    assert audit["skipped"][0]["reason"] == "duplicate"
+    assert audit["skipped"][0]["article_id"] == relevant["article_id"]
+    assert relevant["included"] and not irrelevant["included"] and not uncertain["included"]
+    assert f'href="{relevant["link"].replace("&", "&amp;")}"' in html
+    assert relevant["reason"] in html and relevant["evidence"] in html
+    assert irrelevant["title"] not in html and uncertain["title"] not in html
+    assert "Sample data" in html
+    assert 'datetime="2026-12-11"' in html
+
+
+def test_complete_with_no_relevant_updates(tmp_path, fixture_data):
+    fixture_data["classification"]["verdicts"][0].update(verdict="irrelevant", reason="Out of scope.")
+    code, audit, html = run_fixture(tmp_path, fixture_data)
+    assert code == 0 and audit["outcome"] == "Complete"
+    assert audit["counts"]["included"] == 0
+    assert "No relevant updates found" in html
+
+
+@pytest.mark.parametrize("result", [[], None])
+def test_empty_and_unavailable_searches(tmp_path, fixture_data, result):
+    fixture_data["search"] = dict.fromkeys(fixture_data["search"], result)
+    code, audit, html = run_fixture(tmp_path, fixture_data)
+    assert not audit["articles"]
+    if result is None:
+        assert code == 1 and audit["outcome"] == "Failed"
+        assert "Failed" in html and "Affected stages: search" in html
+        assert "No relevant updates found" not in html
+    else:
+        assert code == 0 and audit["outcome"] == "Complete"
+        assert "No relevant updates found" in html
+
+
+def test_partial_search_still_includes_valid_match(tmp_path, fixture_data):
+    second = list(fixture_data["search"])[1]
+    fixture_data["search"][second] = None
+    fixture_data["classification"]["verdicts"].pop()
+    code, audit, html = run_fixture(tmp_path, fixture_data)
+    assert code == 0 and audit["outcome"] == "Partial results"
+    assert audit["errors"][0]["query"] == second
+    assert audit["counts"]["included"] == 1
+    assert "Partial results" in html and "Affected stages: search" in html
+
+
+@pytest.mark.parametrize("bad_verdict", ["missing", "unknown", "duplicate", "invalid", "evidence"])
+def test_invalid_model_verdict_cannot_include_an_article(tmp_path, fixture_data, bad_verdict):
+    rows = fixture_data["classification"]["verdicts"]
+    match = rows[0]
+    if bad_verdict == "missing":
+        rows.remove(match)
+    elif bad_verdict == "unknown":
+        match["article_id"] = "made-up"
+    elif bad_verdict == "duplicate":
+        rows.append(dict(match))
+    elif bad_verdict == "invalid":
+        match["verdict"] = "maybe"
+    else:
+        match["evidence_passage"] = 999
+    code, audit, html = run_fixture(tmp_path, fixture_data)
+    article = audit["articles"][0]
+    assert code == 0 and audit["outcome"] == "Partial results"
+    assert article["verdict"] is None and not article["included"] and article["error"]
+    assert audit["counts"]["classification_errors"] == 1
+    assert "Affected stages: classification" in html
+    assert article["title"] not in html
+
+
+def test_unavailable_classifier_fails_run(tmp_path, fixture_data):
+    fixture_data["classification"] = None
+    code, audit, html = run_fixture(tmp_path, fixture_data)
+    assert code == 1 and audit["outcome"] == "Failed"
+    assert audit["counts"]["classification_errors"] == 3
+    assert "Failed" in html and "Affected stages: classification" in html
+    assert "No relevant updates found" not in html
+
+
+@pytest.mark.parametrize(("field", "wrong_text"), [
+    ("summary", "Advantech expanded its edge AI and IPC footprint in the German market."),
+    ("reason", "Advantech (listed in the passage as '輔信') reports a deployment in Germany."),
+])
+def test_valid_passage_cannot_support_wrong_company_attribution(tmp_path, field, wrong_text):
+    data = json.loads(ATTRIBUTION.read_text(encoding="utf-8"))
+    [row] = data["classification"]["verdicts"]
+    row[field] = wrong_text
+
+    code, audit, html = run_fixture(tmp_path, data)
+
+    [article] = audit["articles"]
+    assert code == 1 and audit["outcome"] == "Failed"
+    assert article["verdict"] is None and article["included"] is False
+    assert f"Company name 'Advantech' in {field} is unsupported" in article["error"]
+    assert audit["counts"]["classification_errors"] == 1
+    assert "Advantech" not in html and "<article>" not in html
+
+
+@pytest.mark.parametrize("company", ["輔信", "Shuttle"])
+def test_valid_passage_supports_source_company_and_verified_alias(tmp_path, company):
+    data = json.loads(ATTRIBUTION.read_text(encoding="utf-8"))
+    [row] = data["classification"]["verdicts"]
+    for field in ("summary", "reason"):
+        row[field] = row[field].replace("輔信", company)
+
+    code, audit, html = run_fixture(tmp_path, data)
+
+    [article] = audit["articles"]
+    assert code == 0 and audit["outcome"] == "Complete"
+    assert article["included"] is True and article["evidence_passage"] == 1
+    assert article["evidence"].startswith("輔信")
+    for field in ("summary", "reason"):
+        assert article[field] == row[field] and row[field] in html
+
+
+def test_links_dates_and_escaped_text(tmp_path, fixture_data):
+    first, second = fixture_data["search"].values()
+    first[0].update(title='<img src=x onerror="alert(1)">', content="A launch <script> for industry.")
+    first[1]["published_date"] = "2026-12-08T08:59:59+08:00"
+    second[0]["url"] = "https://factorywire.example/updates?id=43&fbclid=sample"
+    second_article_id = hashlib.sha256(b"https://factorywire.example/updates?id=43").hexdigest()
+    match, expired, uncertain = fixture_data["classification"]["verdicts"]
+    match.pop("evidence_passage")
+    match.update(evidence="A launch\n  <script> for industry.", reason="Reason <b>")
+    fixture_data["classification"]["verdicts"] = [match, dict(uncertain, article_id=second_article_id), uncertain]
+    code, audit, html = run_fixture(tmp_path, fixture_data)
+    assert code == 0 and audit["outcome"] == "Complete"
+    assert audit["skipped"][0]["reason"] == "outside_lookback"
+    assert expired["article_id"] == audit["skipped"][0]["article_id"]
+    assert audit["articles"][1]["article_id"] == second_article_id
+    assert "&lt;img" in html and "&lt;script&gt;" in html and "Reason &lt;b&gt;" in html
+    assert "<img" not in html and "<script>" not in html
+
+
+def test_report_limit_prefers_dated_matches(tmp_path, fixture_data):
+    config = tmp_path / "topic.json"
+    topic = json.loads((ROOT / "monitor-topic.json").read_text(encoding="utf-8"))
+    config.write_text(json.dumps(dict(topic, report_limit=1)), encoding="utf-8")
+    first = next(iter(fixture_data["search"].values()))
+    first[0]["published_date"] = None
+    first[1]["content"] = "A second Taiwanese supplier launched a factory AI computer."
+    fixture_data["classification"]["verdicts"][1].update(
+        verdict="relevant", summary=first[1]["content"], evidence=first[1]["content"],
+        reason="A Taiwanese supplier launched a new industrial AI computer.",
+    )
+    code, audit, html = run_fixture(tmp_path, fixture_data, config)
+    first_article, second_article, _ = audit["articles"]
+    assert code == 0 and audit["counts"]["relevant"] == 2 and audit["counts"]["included"] == 1
+    assert not first_article["included"] and second_article["included"]
+    assert first_article["title"] not in html and second_article["title"] in html
+
+
+def test_live_request_shapes_and_original_link(monkeypatch, tmp_path, fixture_data):
+    monkeypatch.setenv("TAVILY_API_KEY", "test-key")
+    monkeypatch.setenv("MONITOR_GEMINI_MODEL", "test-model")
+    queries = fixture_data["search"]
+    evidence = "台灣業者推出 Edge One 工業電腦。"
+    results = [
+        {"title": "Edge AI computer launch", "url": "https://f.example/path?sku=2&utm_medium=search",
+         "content": "Overview [...] " + evidence + "設備專為產線檢測而設計。" + " More details." * 200},
+        {"title": "Invalid link", "url": "javascript:alert(1)", "content": "Some text"},
+    ]
+    calls = []
+
+    def post(url, *, headers, json, timeout, allow_redirects):
+        calls.append(url)
+        assert allow_redirects is False and timeout > 0
+        if url == monitor.TAVILY_URL:
+            assert headers["Authorization"] == "Bearer test-key"
+            assert json["search_depth"] == "basic" and json["max_results"] == 5
+            assert json["start_date"] and json["include_published_date"] is True
+            assert json["filter_by_published_date"] is False
+            return FakeResponse(payload={"results": results if json["query"] == next(iter(queries)) else []})
+
+        assert url.endswith("/test-model:generateContent") and headers["x-goog-api-key"]
+        assert json["generationConfig"]["responseMimeType"] == "application/json"
+        schema = json["generationConfig"]["responseSchema"]
+        assert schema["required"] == ["verdicts"]
+        assert schema["properties"]["verdicts"]["items"]["properties"]["evidence_passage"]["type"] == "INTEGER"
+        fields = json["contents"][0]["parts"][0]["text"]
+        return verdict_response(fields)
+
+    def verdict_response(prompt):
+        payload = json.loads(prompt)
+        [article] = payload["articles"]
+        assert set(article) == {"article_id", "title", "source", "published", "passages"}
+        assert article["source"] == "f.example"
+        passages = article["passages"]
+        assert sum(len(passage["text"]) for passage in passages) <= monitor.EXCERPT_CHARS
+        assert passages[:2] == [{"number": 1, "text": "Overview"}, {"number": 2, "text": evidence}]
+        row = {"article_id": article["article_id"], "verdict": "relevant",
+               "reason": "A Taiwanese supplier launched a named factory computer.",
+               "summary": evidence, "evidence": "Model-supplied quote", "url": "https://invented.example"}
+        if len(calls) == 4:
+            assert "passage number" in payload["validation_errors"][row["article_id"]]
+            row["evidence_passage"] = 2
+        else:
+            assert "validation_errors" not in payload
+            row["evidence_passage"] = True
+        return gemini_reply({"verdicts": [row]})
+
+    monkeypatch.setattr(monitor.requests, "post", post)
+    assert monitor.preview(ROOT / "monitor-topic.json", output_dir=tmp_path) == 0
+    audit, html = read_output(tmp_path)
+    assert len(calls) == 4 and audit["model"] == "test-model" and not audit["sample_data"]
+    assert audit["outcome"] == "Partial results"
+    assert audit["counts"]["classification_errors"] == 0
+    assert audit["articles"][0]["link"] == results[0]["url"]
+    assert audit["articles"][0]["evidence_passage"] == 2 and audit["articles"][0]["evidence"] == evidence
+    assert evidence in html and "Model-supplied quote" not in html
+    assert "invented.example" not in html and "javascript:" not in html
+
+
+def test_missing_live_credentials_get_a_failed_preview(monkeypatch, tmp_path):
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.setattr(models, "GEMINI_API_KEY", None)
+    assert monitor.preview(ROOT / "monitor-topic.json", output_dir=tmp_path) == 1
+    audit, html = read_output(tmp_path)
+    assert audit["outcome"] == "Failed" and not audit["searches"]
+    assert {e["message"] for e in audit["errors"]} == {"Missing TAVILY_API_KEY", "Missing GEMINI_API_KEY"}
+    assert "Failed" in html

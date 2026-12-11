@@ -4,6 +4,9 @@ A GitHub Actions job that reads the RSS feeds you choose, has a language model
 write a short briefing for each topic, and emails it to you every morning.
 There's no server to run.
 
+This project extends [Sathish-Rajmohan/AI-Daily-Digest](https://github.com/Sathish-Rajmohan/AI-Daily-Digest)
+with a local topic monitor. See the [MIT license](LICENSE).
+
 Each email starts with a fun fact. Every topic then gets an overview of the
 day and its main stories, each with links to the articles it came from. When
 several outlets cover the same event, their articles become one story. In most
@@ -34,6 +37,56 @@ Other docs:
   writing is kept readable and what happens when something fails.
 - [CONTRIBUTING.md](CONTRIBUTING.md) is for changing the code and running the
   tests.
+
+## Local topic monitor preview
+
+From the repository root, use Python 3.12 and run:
+
+```sh
+python -m pip install -r requirements-dev.txt
+python digest.py --monitor --fixture fixtures/monitor-sample.json
+python -m pytest -q
+```
+
+Open `monitor-output/preview.html` in a browser and `monitor-output/verdicts.json`
+to inspect the full verdict log. The sample replays two searches and their
+verdicts without credentials. It includes one product launch, rejects an expo
+invitation, records an uncertain result, and logs a duplicate. The dates, stories,
+and `.example` links are fictional.
+
+To search and classify live, set `TAVILY_API_KEY` and `GEMINI_API_KEY` in the
+environment and run:
+
+```sh
+python digest.py --monitor --output-dir monitor-output/live
+```
+
+Set `MONITOR_GEMINI_MODEL` to change the default `gemini-3.1-flash-lite`. The live
+preview requires no Gmail or Google Sheets credentials. Edit `monitor-topic.json`
+or pass `--monitor-config path/to/topic.json` to change the topic, queries,
+relevance rules, lookback, or report limit. Each run replaces both files in its
+output folder. A failed provider run writes both files and exits with code `1`.
+Partial results remain available in both files with the affected stages identified.
+
+## Run the monitor manually on GitHub
+
+Share the target spreadsheet with the Google service account as an editor. In
+**Settings → Secrets and variables → Actions**, add these repository secrets.
+
+| Use | Repository secrets |
+|---|---|
+| Live monitor | `TAVILY_API_KEY`, `GEMINI_API_KEY` |
+| Sheets history | `GOOGLE_SHEETS_CREDENTIALS_JSON` (service-account JSON), `GOOGLE_SHEET_ID` |
+| Optional Gmail delivery | `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`, `RECIPIENT_EMAIL` |
+
+Once the workflow is on the repository's default branch, open **Actions → AI
+Daily Digest Monitor → Run workflow**. Leave `send_email` unchecked for the first
+run. Open the run summary, download `monitor-preview-1`, and inspect
+`preview.html` and `verdicts.json`. Check that the `Runs` and `Articles` tabs
+reflect the audit and the run's delivery state is `not_requested`.
+
+For a new run with delivery, check `send_email`. The email step uses the Sheets
+history to select updates that are eligible to send and record the result.
 
 ## Setup
 

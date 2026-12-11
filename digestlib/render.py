@@ -516,6 +516,71 @@ def build_html(topic_results, date_str, fact=None, collapsible=False, edition=DA
     """)
 
 
+def build_monitor_html(audit, articles):
+    """Render the local monitor preview with source links and verdict evidence."""
+    title = html.escape(audit["topic"])
+    day = html.escape(audit["as_of"][:10])
+    sample = "<p>Sample data</p>" if audit["sample_data"] else ""
+    outcome = audit["outcome"]
+    notice = ""
+    if outcome != "Complete":
+        stages = ", ".join(sorted({error["stage"] for error in audit["errors"]}))
+        notice = (f'<aside><strong>{html.escape(outcome)}</strong> '
+                  f'&middot; Affected stages: {html.escape(stages)}. '
+                  '<a href="verdicts.json">View the verdict log</a>.</aside>')
+    elif not articles:
+        notice = "<p>No relevant updates found</p>"
+
+    sections = []
+    for article in articles:
+        heading = html.escape(article["title"])
+        summary = html.escape(article["summary"])
+        reason = html.escape(article["reason"])
+        evidence = html.escape(article["evidence"])
+        date = f"Estimated date {article['published']}" if article["published"] else "Date unavailable"
+        sources = _sources_html([{
+            "title": "Read original article", "link": article["link"],
+            "outlet": f"{article['source']} · {date}",
+        }], label=None)
+        sections.append(f"""<article>
+          <h2>{heading}</h2>
+          <p>{summary}</p>
+          <p><strong>Why it matched</strong> &middot; {reason}</p>
+          <blockquote>{evidence}</blockquote>
+          {sources}
+        </article>""")
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{title}</title>
+  <style>
+    body {{ margin: 0; background: {_PAGE_BG}; color: {_TEXT_BODY}; font: 16px/1.6 {_FONT_STACK}; }}
+    main {{ max-width: 660px; margin: 0 auto; padding: 2rem 1rem; overflow-wrap: anywhere; }}
+    header p {{ margin: 0; color: {_TEXT_MUTED}; }}
+    h1, h2 {{ color: {_TEXT_HEADING}; font-family: {_SERIF_STACK}; line-height: 1.2; }}
+    h1 {{ margin: .4rem 0; }}
+    h2 {{ margin: 0; font-size: 1.4rem; }}
+    article, aside {{ margin-top: 1.25rem; padding: 1.25rem; border: 1px solid {_BORDER};
+                      border-radius: .5rem; background: {_CARD_BG}; }}
+    aside {{ background: {_WARN_BG}; border-color: {_WARN_BORDER}; }}
+    blockquote {{ margin: 1rem 0; padding-left: .8rem; border-left: 3px solid {_ACCENT}; }}
+    a {{ color: {_ACCENT}; }}
+  </style>
+</head>
+<body>
+  <main>
+    <header><p><time datetime="{day}">{day}</time> &middot; Asia/Taipei</p><h1>{title}</h1>{sample}</header>
+    {notice}
+    {''.join(sections)}
+  </main>
+</body>
+</html>
+"""
+
+
 # Gmail hides HTML past about 102KB behind "View entire message". Warn a
 # little before that.
 GMAIL_CLIP_BYTES = 102 * 1024

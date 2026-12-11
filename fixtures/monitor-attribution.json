@@ -1,0 +1,25 @@
+{
+  "as_of": "2026-12-11T22:34:58.532398+08:00",
+  "search": {
+    "Taiwan edge AI industrial computer product launch deployment partnership": [],
+    "台灣 邊緣 AI 工業電腦 產品發表 合作 導入": [
+      {
+        "title": "輔信營收／11月1.92億元、年增10.86% 前11月17.8億元超越去年全年 | 個股情報 | 股市 | 聯合新聞網",
+        "url": "https://udn.com/news/story/7252/9930229",
+        "published_date": null,
+        "content": "輔信11月營收成長主要受惠於中高階機種銷售增加，海外專案應用亦持續拓展，其中德國市場出貨涵蓋地方政府教育機構及大學醫學中心，應用於教育數位化、醫療資訊及研究等領域；日本市場則拓展至資安防護、智慧教育、數位看板及自助服務等應用，展現產品在不同垂直市場的布局成果。"
+      }
+    ]
+  },
+  "classification": {
+    "verdicts": [
+      {
+        "article_id": "bede4507edbf3d44b43514cab332a373451cf125829c38c93202de89f94010bc",
+        "verdict": "relevant",
+        "reason": "輔信在德國的出貨涵蓋教育數位化及醫療資訊應用，提供了具體的海外客戶場域與使用情境。",
+        "summary": "輔信拓展海外專案，向德國地方政府教育機構及大學醫學中心出貨。",
+        "evidence_passage": 1
+      }
+    ]
+  }
+}

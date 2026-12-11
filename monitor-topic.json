@@ -1,0 +1,17 @@
+{
+  "name": "Taiwan edge AI competitor monitoring",
+  "queries": [
+    "Taiwan edge AI industrial computer product launch deployment partnership",
+    "台灣 邊緣 AI 工業電腦 產品發表 合作 導入"
+  ],
+  "include": [
+    "A concrete product launch with a named device or platform from a Taiwanese edge AI or industrial computing company.",
+    "A specific partnership or customer deployment involving Taiwanese edge AI or industrial computing, with a named participant and a described use case."
+  ],
+  "exclude": [
+    "Routine promotion, trade show invitations, and general AI commentary without a concrete update.",
+    "Passing mentions of a relevant company or Taiwanese technology without a direct role in the update."
+  ],
+  "lookback_hours": 72,
+  "report_limit": 5
+}

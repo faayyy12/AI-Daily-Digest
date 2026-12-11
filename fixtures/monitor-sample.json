@@ -1,0 +1,54 @@
+{
+  "as_of": "2026-12-11T09:00:00+08:00",
+  "search": {
+    "Taiwan edge AI industrial computer product launch deployment partnership": [
+      {
+        "title": "Formosa Edge Systems launches a vision computer for factory inspection",
+        "url": "https://factorywire.example/updates?id=42&utm_source=sample#announcement",
+        "published_date": "2026-12-10T09:30:00+08:00",
+        "content": "Taiwan-based Formosa Edge Systems launched the FE-420 industrial edge AI computer for on-device visual inspection of production lines. It said the system is available to factory integrators this month."
+      },
+      {
+        "title": "Formosa Edge Systems invites visitors to its expo booth",
+        "url": "https://industrybrief.example/marketing/expo-invite",
+        "published_date": "2026-12-10",
+        "content": "Formosa Edge Systems invited attendees to meet its sales team and view its existing product range at the industrial technology expo."
+      }
+    ],
+    "台灣 邊緣 AI 工業電腦 產品發表 合作 導入": [
+      {
+        "title": "台灣業者推出工業邊緣 AI 電腦 FE-420",
+        "url": "https://factorywire.example/updates?id=42&fbclid=sample",
+        "published_date": "2026-12-10T09:30:00+08:00",
+        "content": "Formosa Edge Systems 推出 FE-420 工業邊緣 AI 電腦，供產線視覺檢測使用。"
+      },
+      {
+        "title": "Manufacturer discusses edge computing for a possible project",
+        "url": "https://supplydesk.example/notes/edge-computing-talks",
+        "published_date": null,
+        "content": "An unnamed Taiwanese manufacturer is exploring edge computing. The brief identifies no product, partner, customer, or confirmed deployment."
+      }
+    ]
+  },
+  "classification": {
+    "verdicts": [
+      {
+        "article_id": "d913ffcc17499b1003ed7aa7e27f19e8c27bc2a3654a7884b1ad156553a112fe",
+        "verdict": "relevant",
+        "reason": "A Taiwanese supplier launched a named industrial edge AI computer for an on-device factory inspection use case.",
+        "summary": "Formosa Edge Systems launched the FE-420 to run visual inspections directly on factory production lines.",
+        "evidence_passage": 1
+      },
+      {
+        "article_id": "e9b1325c6a0b37a6e89964dd2c8e39ea8e059e4dc43193d4f0d22ab156ce9606",
+        "verdict": "irrelevant",
+        "reason": "The article is an expo invitation to see existing products."
+      },
+      {
+        "article_id": "f7bb56e4c7abb7755747c1c3346e4eb2a0196499f42c6b4fe3c3303e85c6cf87",
+        "verdict": "insufficient_evidence",
+        "reason": "The brief gives no named product, partner, or confirmed deployment."
+      }
+    ]
+  }
+}

@@ -1,0 +1,74 @@
+name: AI Daily Digest Monitor
+
+on:
+  workflow_dispatch:
+    inputs:
+      send_email:
+        description: Send new relevant updates to the configured recipient
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Every branch uses the same Sheets and delivery history.
+concurrency:
+  group: ai-daily-digest-monitor
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned dependencies
+        run: python -m pip install -r requirements.txt -r requirements-monitor.txt
+
+      - name: Run live monitor
+        id: preview
+        env:
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python digest.py --monitor --output-dir monitor-output/live
+
+      # Provider failures can still produce an audit worth recording.
+      - name: Write monitor history to Sheets
+        if: >-
+          ${{ !cancelled() && (steps.preview.outcome == 'success' ||
+              hashFiles('monitor-output/live/verdicts.json') != '') }}
+        env:
+          GOOGLE_SHEETS_CREDENTIALS_JSON: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS_JSON }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+        run: python -m digestlib.monitor_history --audit monitor-output/live/verdicts.json
+
+      - name: Send monitor email
+        if: ${{ success() && inputs.send_email }}
+        env:
+          GOOGLE_SHEETS_CREDENTIALS_JSON: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS_JSON }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
+        run: python -m digestlib.monitor_history --audit monitor-output/live/verdicts.json --send
+
+      - name: Upload monitor preview and verdicts
+        if: >-
+          ${{ !cancelled() && (steps.preview.outcome == 'success' ||
+              hashFiles('monitor-output/live/preview.html', 'monitor-output/live/verdicts.json') != '') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: monitor-preview-${{ github.run_attempt }}
+          path: |
+            monitor-output/live/preview.html
+            monitor-output/live/verdicts.json
+          if-no-files-found: error

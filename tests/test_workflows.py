@@ -36,6 +36,9 @@ OPTIONAL_OVERRIDES = {"GEMINI_MODELS", "GEMINI_MODEL", "GROQ_MODELS", "DIGEST_CO
 # How the script learns which trigger started it. Actions sets the first, and
 # the workflow passes the second.
 RUN_CONTEXT = {"GITHUB_EVENT_NAME", "DIGEST_SCHEDULE"}
+# Monitor preview and history read these variables.
+MONITOR_ENV = {"TAVILY_API_KEY", "MONITOR_GEMINI_MODEL", "GOOGLE_SHEETS_CREDENTIALS_JSON",
+               "GOOGLE_SHEET_ID"}
 
 
 def load_workflow(name):
@@ -59,6 +62,11 @@ def keepalive_workflow():
 @pytest.fixture(scope="module")
 def weekly_workflow():
     return load_workflow("weekly-digest.yml")
+
+
+@pytest.fixture(scope="module")
+def monitor_workflow():
+    return load_workflow("monitor.yml")
 
 
 def steps(workflow, job):
@@ -139,7 +147,7 @@ def test_workflow_python_is_new_enough_for_the_script(digest_workflow):
 def test_every_environment_variable_the_script_reads_is_accounted_for():
     source = script_source()
     read = set(re.findall(r'os\.environ(?:\.get\(\s*|\[)"([A-Z_]+)"', source))
-    assert read == SECRETS | OPTIONAL_OVERRIDES | RUN_CONTEXT
+    assert read == SECRETS | OPTIONAL_OVERRIDES | RUN_CONTEXT | MONITOR_ENV
 
 
 def test_every_secret_reaches_the_script_under_its_own_name(digest_workflow):
@@ -275,6 +283,7 @@ def test_weekly_passes_the_secrets_and_runs_the_weekly_edition(weekly_workflow):
     run = weekly_step(weekly_workflow, "Run weekly edition")
     env = run["env"]
     assert SECRETS <= set(env)
+    assert MONITOR_ENV.isdisjoint(env)
     for name in SECRETS:
         assert env[name].replace(" ", "") == "${{secrets.%s}}" % name
     assert run["run"].strip() == "python digest.py --weekly $ANY_DAY"
@@ -296,6 +305,81 @@ def test_weekly_timeout_leaves_room_for_the_run_and_the_longest_hold(weekly_work
 def test_the_shipped_weekly_block_is_on_for_sundays():
     weekly = json.loads((ROOT / "topics.json").read_text(encoding="utf-8"))["weekly"]
     assert weekly["enabled"] is True and weekly["day"] == "Sunday"
+
+
+# --------------------------------------------------------------------------
+# The monitor job
+# --------------------------------------------------------------------------
+
+
+def test_monitor_is_manual_and_serial(monitor_workflow):
+    triggers = monitor_workflow["on"]
+    assert set(triggers) == {"workflow_dispatch"}
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    assert set(inputs) == {"send_email"}
+    assert inputs["send_email"]["type"] == "boolean"
+    assert inputs["send_email"]["default"] is False
+    assert monitor_workflow["permissions"] == {"contents": "read"}
+    assert monitor_workflow["concurrency"] == {
+        "group": "ai-daily-digest-monitor", "cancel-in-progress": False, "queue": "max",
+    }
+
+
+def test_monitor_installs_pinned_dependencies_and_reuses_one_live_audit(monitor_workflow):
+    job_steps = steps(monitor_workflow, "monitor")
+    setup = next(step for step in job_steps if step.get("uses", "").startswith("actions/setup-python@"))
+    assert setup["with"]["python-version"] == "3.12"
+
+    runs = [step["run"] for step in job_steps if "run" in step]
+    history_command = "python -m digestlib.monitor_history --audit monitor-output/live/verdicts.json"
+    assert runs == [
+        "python -m pip install -r requirements.txt -r requirements-monitor.txt",
+        "python digest.py --monitor --output-dir monitor-output/live",
+        history_command,
+        f"{history_command} --send",
+    ]
+    preview = next(step for step in job_steps if step["name"] == "Run live monitor")
+    assert preview["id"] == "preview"
+
+
+def test_monitor_scopes_secrets_and_gates_email(monitor_workflow):
+    assert "env" not in monitor_workflow
+    assert "env" not in monitor_workflow["jobs"]["monitor"]
+    job_steps = steps(monitor_workflow, "monitor")
+    sheets = {"GOOGLE_SHEETS_CREDENTIALS_JSON", "GOOGLE_SHEET_ID"}
+    expected = {
+        "Run live monitor": {"TAVILY_API_KEY", "GEMINI_API_KEY"},
+        "Write monitor history to Sheets": sheets,
+        "Send monitor email": sheets | {"GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "RECIPIENT_EMAIL"},
+    }
+    assert {step["name"]: step["env"] for step in job_steps if "env" in step} == {
+        step: {name: f"${{{{ secrets.{name} }}}}" for name in names}
+        for step, names in expected.items()
+    }
+    email = next(step for step in job_steps if step["name"] == "Send monitor email")
+    assert email["run"].endswith(" --send")
+    assert email["if"] == "${{ success() && inputs.send_email }}"
+
+
+def test_monitor_keeps_history_and_artifacts_when_a_failed_preview_writes_files(monitor_workflow):
+    job_steps = steps(monitor_workflow, "monitor")
+    history = next(step for step in job_steps if step["name"] == "Write monitor history to Sheets")
+    assert " ".join(history["if"].split()) == (
+        "${{ !cancelled() && (steps.preview.outcome == 'success' || "
+        "hashFiles('monitor-output/live/verdicts.json') != '') }}"
+    )
+
+    upload = job_steps[-1]
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["name"] == "monitor-preview-${{ github.run_attempt }}"
+    assert upload["with"]["path"].splitlines() == [
+        "monitor-output/live/preview.html", "monitor-output/live/verdicts.json",
+    ]
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert " ".join(upload["if"].split()) == (
+        "${{ !cancelled() && (steps.preview.outcome == 'success' || "
+        "hashFiles('monitor-output/live/preview.html', 'monitor-output/live/verdicts.json') != '') }}"
+    )
 
 
 # --------------------------------------------------------------------------
@@ -327,7 +411,7 @@ def test_runtime_dependencies_are_pinned_and_cover_every_third_party_import():
         assert version, f"{line} isn't pinned to an exact version"
         pinned[name.lower()] = version
     source = script_source()
-    imported = set(re.findall(r"^(?:import|from) ([A-Za-z_]+)", source, re.M))
+    imported = set(re.findall(r"^(?:import|from) ([A-Za-z_][A-Za-z_0-9]*)", source, re.M))
     third_party = {m for m in imported if m not in sys.stdlib_module_names and m != "digestlib"}
     distribution = {"dateutil": "python-dateutil"}
     assert third_party, "expected some third-party imports"

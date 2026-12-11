@@ -373,14 +373,29 @@ def weekly_main(folder=WEEKLY_DIR, any_day=False):
 
 def cli(argv=None):
     parser = argparse.ArgumentParser(
-        description="Send the daily digest, or with --weekly the weekly edition.")
-    parser.add_argument("--weekly", action="store_true",
-                        help="send the weekly edition, written from the saved daily digests")
+        description="Send a daily or weekly digest, or generate a local monitor preview.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--weekly", action="store_true",
+                      help="send the weekly edition, written from the saved daily digests")
+    mode.add_argument("--monitor", action="store_true", help="generate a local topic monitor preview")
     parser.add_argument("--from", dest="folder", default=WEEKLY_DIR,
                         help="folder that holds the saved digests (default: %(default)s)")
     parser.add_argument("--any-day", action="store_true",
                         help="send the weekly edition even if today isn't its day")
+    parser.add_argument("--monitor-config", help="monitor topic JSON (default: monitor-topic.json)")
+    parser.add_argument("--fixture", help="replay sample search results and verdicts for --monitor")
+    parser.add_argument("--output-dir", help="monitor output folder (default: monitor-output)")
     args = parser.parse_args(argv)
+    if not args.monitor and any(arg is not None for arg in
+                                (args.monitor_config, args.fixture, args.output_dir)):
+        parser.error("--monitor-config, --fixture and --output-dir require --monitor")
+    if args.monitor:
+        from digestlib.monitor import preview
+
+        try:
+            return preview(args.monitor_config, args.fixture, args.output_dir)
+        except (OSError, ValueError) as error:
+            parser.exit(2, f"Monitor preview error: {error}\n")
     if args.weekly:
         weekly_main(args.folder, args.any_day)
     else:
@@ -388,4 +403,4 @@ def cli(argv=None):
 
 
 if __name__ == "__main__":
-    cli()
+    sys.exit(cli())
