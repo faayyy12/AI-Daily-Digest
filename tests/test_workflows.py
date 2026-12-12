@@ -10,7 +10,6 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -33,8 +32,7 @@ SECRETS = {"GEMINI_API_KEY", "GROQ_API_KEY", "GMAIL_ADDRESS", "GMAIL_APP_PASSWOR
            "SLACK_WEBHOOK_URL"}
 OPTIONAL_OVERRIDES = {"GEMINI_MODELS", "GEMINI_MODEL", "GROQ_MODELS", "DIGEST_CONFIG_PATH",
                       "DIGEST_SCHEDULE_TZ", "DIGEST_SAVE_DIR", "DIGEST_WEEKLY_DIR"}
-# How the script learns which trigger started it. Actions sets the first, and
-# the workflow passes the second.
+# The RSS script uses these to identify scheduled starts.
 RUN_CONTEXT = {"GITHUB_EVENT_NAME", "DIGEST_SCHEDULE"}
 # Monitor preview and history read these variables.
 MONITOR_ENV = {"TAVILY_API_KEY", "MONITOR_GEMINI_MODEL", "GOOGLE_SHEETS_CREDENTIALS_JSON",
@@ -94,7 +92,7 @@ def assert_valid_cron(expression):
 # Schedules
 # --------------------------------------------------------------------------
 
-@pytest.mark.parametrize("name", ["daily-digest.yml", "keepalive.yml"])
+@pytest.mark.parametrize("name", ["monitor.yml", "keepalive.yml"])
 def test_schedules_are_valid_and_can_also_be_run_by_hand(name):
     workflow = load_workflow(name)
     schedule = workflow["on"]["schedule"]
@@ -106,11 +104,9 @@ def test_schedules_are_valid_and_can_also_be_run_by_hand(name):
     assert "workflow_dispatch" in workflow["on"]
 
 
-def test_digest_is_scheduled_once_a_day(digest_workflow):
-    [entry] = digest_workflow["on"]["schedule"]
-    minute, hour, day, month, weekday = entry["cron"].split()
-    assert minute.isdigit() and hour.isdigit()
-    assert (day, month, weekday) == ("*", "*", "*")
+@pytest.mark.parametrize("name", ["daily-digest.yml", "weekly-digest.yml"])
+def test_rss_workflows_require_manual_dispatch(name):
+    assert set(load_workflow(name)["on"]) == {"workflow_dispatch"}
 
 
 def test_keepalive_runs_well_inside_githubs_60_day_idle_window(keepalive_workflow):
@@ -152,16 +148,9 @@ def test_every_environment_variable_the_script_reads_is_accounted_for():
 
 def test_every_secret_reaches_the_script_under_its_own_name(digest_workflow):
     env = run_step(digest_workflow)["env"]
-    assert set(env) == SECRETS | {"DIGEST_SCHEDULE"}
+    assert set(env) == SECRETS
     for name in SECRETS:
         assert env[name].replace(" ", "") == "${{secrets.%s}}" % name
-
-
-# Without this the script can't tell when a scheduled run was due, so it
-# can't measure lateness or hold until deliver_at.
-def test_the_workflow_tells_the_script_which_schedule_started_it(digest_workflow):
-    env = run_step(digest_workflow)["env"]
-    assert env["DIGEST_SCHEDULE"].replace(" ", "") == "${{github.event.schedule}}"
 
 
 def test_job_timeout_leaves_room_for_the_worst_case_run_and_the_longest_hold(digest_workflow):
@@ -180,21 +169,6 @@ def test_job_timeout_leaves_room_for_the_worst_case_run_and_the_longest_hold(dig
     timeout = digest_workflow["jobs"]["send-digest"]["timeout-minutes"] * 60
     assert worst < timeout, f"worst case {worst}s against a {timeout}s job timeout"
     assert timeout < 360 * 60
-
-
-# deliver_at isn't shipped, so this checks nothing until someone sets it. Then
-# it stops a schedule and a delivery time that can't meet: a run that has to
-# wait longer than MAX_HOLD sends early instead.
-def test_a_shipped_deliver_at_is_within_reach_of_the_shipped_schedule(digest_workflow):
-    settings = json.loads((ROOT / "topics.json").read_text(encoding="utf-8")).get("settings", {})
-    if "deliver_at" not in settings:
-        pytest.skip("topics.json has no deliver_at")
-    [entry] = digest_workflow["on"]["schedule"]
-    tz = ZoneInfo(entry.get("timezone", "UTC"))
-    for day in range(1, 366, 7):          # weekly samples cover both daylight saving changes
-        due = digest.scheduled_start(entry["cron"], tz, datetime(2026, 1, 1, 12, tzinfo=timezone.utc) + timedelta(days=day))
-        hold = digest.delivery_time(settings["deliver_at"], due, ZoneInfo(settings["timezone"])) - due
-        assert hold.total_seconds() <= digest.MAX_HOLD, f"{hold} between the schedule and deliver_at"
 
 
 def test_topics_file_the_workflow_uses_is_where_the_script_looks():
@@ -227,23 +201,6 @@ def test_the_saved_digest_is_uploaded_after_the_run_and_kept_two_weeks(digest_wo
 
 def weekly_step(workflow, name):
     return next(s for s in steps(workflow, "send-weekly") if s.get("name") == name)
-
-
-def test_weekly_starts_when_a_daily_run_ends_and_by_hand(weekly_workflow, digest_workflow):
-    trigger = weekly_workflow["on"]["workflow_run"]
-    # workflow_run matches on the daily workflow's name, so a rename would
-    # silently stop the weekly edition.
-    assert trigger["workflows"] == [digest_workflow["name"]]
-    assert trigger["types"] == ["completed"]
-    assert "workflow_dispatch" in weekly_workflow["on"]
-    assert "schedule" not in weekly_workflow["on"]
-
-
-def test_weekly_only_follows_the_first_attempt_of_a_scheduled_daily_run(weekly_workflow):
-    condition = " ".join(weekly_workflow["jobs"]["send-weekly"]["if"].split())
-    assert "github.event.workflow_run.event == 'schedule'" in condition
-    assert "github.event.workflow_run.run_attempt == 1" in condition
-    assert "github.event_name == 'workflow_dispatch'" in condition
 
 
 def test_weekly_can_read_artifacts_and_write_nothing(weekly_workflow):
@@ -312,9 +269,10 @@ def test_the_shipped_weekly_block_is_on_for_sundays():
 # --------------------------------------------------------------------------
 
 
-def test_monitor_is_manual_and_serial(monitor_workflow):
+def test_monitor_runs_daily_in_taipei_and_serializes_runs(monitor_workflow):
     triggers = monitor_workflow["on"]
-    assert set(triggers) == {"workflow_dispatch"}
+    assert set(triggers) == {"schedule", "workflow_dispatch"}
+    assert triggers["schedule"] == [{"cron": "15 8 * * *", "timezone": "Asia/Taipei"}]
     inputs = triggers["workflow_dispatch"]["inputs"]
     assert set(inputs) == {"send_email"}
     assert inputs["send_email"]["type"] == "boolean"
@@ -358,7 +316,10 @@ def test_monitor_scopes_secrets_and_gates_email(monitor_workflow):
     }
     email = next(step for step in job_steps if step["name"] == "Send monitor email")
     assert email["run"].endswith(" --send")
-    assert email["if"] == "${{ success() && inputs.send_email }}"
+    assert " ".join(email["if"].split()) == (
+        "${{ success() && (github.event_name == 'schedule' || "
+        "(github.event_name == 'workflow_dispatch' && inputs.send_email)) }}"
+    )
 
 
 def test_monitor_keeps_history_and_artifacts_when_a_failed_preview_writes_files(monitor_workflow):

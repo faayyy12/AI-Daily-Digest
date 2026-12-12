@@ -1,20 +1,19 @@
 # Daily News Digest
 
-A GitHub Actions job that reads the RSS feeds you choose, has a language model
-write a short briefing for each topic, and emails it to you every morning.
-There's no server to run.
+A GitHub Actions monitor for Taiwan edge AI updates. It runs daily at 08:15
+Taipei time and emails eligible updates. The repository also provides manual
+daily and weekly RSS digests. There's no server to run.
 
 This project extends [Sathish-Rajmohan/AI-Daily-Digest](https://github.com/Sathish-Rajmohan/AI-Daily-Digest)
-with a local topic monitor. See the [MIT license](LICENSE).
+with a topic monitor. See the [MIT license](LICENSE).
 
-Each email starts with a fun fact. Every topic then gets an overview of the
-day and its main stories, each with links to the articles it came from. When
-several outlets cover the same event, their articles become one story. In most
+Each daily RSS email starts with a fun fact. Every topic then gets an overview
+of the day and its main stories, each with links to the articles it came from.
+When several outlets cover the same event, their articles become one story. In most
 mail apps a story shows as a single line that you tap to open.
 
-On Sundays a second email reviews the week. It follows the stories that ran
-over several days and lists the rest in a line each. It is written from that
-week's daily emails, so it needs no extra setup.
+The weekly RSS email follows the stories that ran over several days and lists
+the rest in a line each. It is written from that week's saved daily emails.
 
 The digest can also go to Telegram, Discord or Slack, as well as or in place
 of email. See [chat channels](#chat-channels).
@@ -68,7 +67,7 @@ relevance rules, lookback, or report limit. Each run replaces both files in its
 output folder. A failed provider run writes both files and exits with code `1`.
 Partial results remain available in both files with the affected stages identified.
 
-## Run the monitor manually on GitHub
+## Run the monitor on GitHub
 
 Share the target spreadsheet with the Google service account as an editor. In
 **Settings → Secrets and variables → Actions**, add these repository secrets.
@@ -77,20 +76,31 @@ Share the target spreadsheet with the Google service account as an editor. In
 |---|---|
 | Live monitor | `TAVILY_API_KEY`, `GEMINI_API_KEY` |
 | Sheets history | `GOOGLE_SHEETS_CREDENTIALS_JSON` (service-account JSON), `GOOGLE_SHEET_ID` |
-| Optional Gmail delivery | `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`, `RECIPIENT_EMAIL` |
+| Scheduled and opt-in manual Gmail delivery | `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`, `RECIPIENT_EMAIL` |
 
-Once the workflow is on the repository's default branch, open **Actions → AI
-Daily Digest Monitor → Run workflow**. Leave `send_email` unchecked for the first
-run. Open the run summary, download `monitor-preview-1`, and inspect
-`preview.html` and `verdicts.json`. Check that the `Runs` and `Articles` tabs
-reflect the audit and the run's delivery state is `not_requested`.
+The monitor uses `15 8 * * *` in `Asia/Taipei` and runs on the repository's
+default branch. Scheduled runs send new eligible updates to `RECIPIENT_EMAIL`.
+**Daily News Digest** and **Weekly News Digest** run on demand from the Actions
+tab. [GitHub schedule events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
-For a new run with delivery, check `send_email`. The email step uses the Sheets
-history to select updates that are eligible to send and record the result.
+For a manual run, open **Actions → AI Daily Digest Monitor → Run workflow**.
+Leave `send_email` unchecked for a preview and Sheets history with delivery
+state `not_requested`. Check `send_email` to request delivery. Both routes
+use the same run queue and Sheets history for duplicate protection.
+
+To verify the first scheduled run, open **Actions → AI Daily Digest Monitor**
+and choose the run triggered by `schedule` after 08:15 Taipei time. GitHub may
+start it later. Download `monitor-preview-1` from the run summary and compare
+`preview.html` and `verdicts.json` against the corresponding `Runs` and
+`Articles` rows in Sheets. Check **Send monitor email** in the job log and the
+`delivery_state` and `delivery_count` columns in `Runs`. `sent` records the
+number of updates in the email accepted by SMTP. `no_updates` records zero
+eligible updates and a delivery count of `0`.
 
 ## Setup
 
-Everything happens in a web browser and takes about fifteen minutes, a little
+The steps below configure the manual RSS digests. Everything happens in a web
+browser and takes about fifteen minutes, a little
 longer if you create a second Gmail account in step 3. You'll need a GitHub
 account and a Google account.
 
@@ -166,21 +176,10 @@ address you read. Without `RECIPIENT_EMAIL`, the digest goes to
 A chat channel needs its own secrets. [Chat channels](#chat-channels) lists
 them. If you send by chat only, you can leave out the Gmail secrets.
 
-### 5. Set your time zone and delivery time
+### 5. Set the RSS report time zone
 
-The digest comes set up for 8:00 AM Sydney time. To change that, edit two files
-in your fork. On GitHub, open the file, click the pencil icon, make the change
-and click **Commit changes**.
-
-1. In `topics.json`, near the bottom, change `"timezone"` to your
-   [time zone name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones),
-   such as `"Europe/London"` or `"America/New_York"`. It sets the date shown in
-   the email.
-2. In `.github/workflows/daily-digest.yml`, change `timezone` to the same name.
-   To change the hour, edit `cron: "17 8 * * *"`. The first number is the minute
-   and the second is the hour, so `"30 6 * * *"` starts the run at 6:30 AM.
-   GitHub starts it late, often by hours, so the email arrives after that
-   time. [Delivery time](#delivery-time) explains how to get it at a set time.
+In `topics.json`, change `"timezone"` to your IANA time zone, such as
+`"Europe/London"` or `"America/New_York"`. It sets the date shown in the RSS email.
 
 ### 6. Turn on the workflows and run it once
 
@@ -189,7 +188,7 @@ GitHub switches off the workflows in a new fork until you turn them on.
 1. Open the **Actions** tab and click **I understand my workflows, go ahead and
    enable them**.
 2. In the list on the left, click **Daily News Digest**. If a banner says the
-   scheduled workflow is disabled, click **Enable workflow**. Do the same for
+   workflow is disabled, click **Enable workflow**. Do the same for
    **Keepalive** and **Weekly News Digest**.
 3. On **Daily News Digest**, click **Run workflow**, then the green **Run
    workflow** button that appears.
@@ -199,11 +198,7 @@ GitHub switches off the workflows in a new fork until you turn them on.
 5. Check the inbox of `RECIPIENT_EMAIL`. The first digest may land in spam, so
    mark it as not spam to keep the next ones in your inbox.
 
-After that, a digest is sent every morning. It will usually arrive some time
-after the time you set in step 5, as [delivery time](#delivery-time) explains.
-
-The weekly email comes on Sunday, after that morning's digest. Its first
-editions cover only the days since you set up the fork, and say so.
+Start **Weekly News Digest** after the daily runs you want to include.
 [The weekly edition](#the-weekly-edition) explains the settings.
 
 ### 7. Let the keepalive job push
@@ -322,7 +317,7 @@ These go in the `settings` block at the end of `topics.json`:
 | `lookback_hours` | How far back to look for articles. Raise it if late runs miss stories, lower it if stories repeat between days. |
 | `email_subject_prefix` | Text before the date in the subject line. |
 | `timezone` | Time zone for the date in the email, as an IANA name such as `Europe/London`. |
-| `deliver_at` | Optional, off unless you add it. A time such as `"08:00"` in your `timezone`. A scheduled run that finishes early waits until then to send. [Delivery time](#delivery-time) explains how to use it. |
+| `deliver_at` | Optional for deployments that schedule the RSS script. A scheduled RSS run that finishes early waits until this local time. |
 | `fact_of_the_day` | `false` removes the fact from the top of the email. |
 | `collapsible_stories` | `false` sends every story fully open. |
 
@@ -330,69 +325,14 @@ A mistake in `topics.json` stops the run with a message that says what to fix.
 
 ### Delivery time
 
-The schedule is set in
-[.github/workflows/daily-digest.yml](.github/workflows/daily-digest.yml):
-
-```yaml
-- cron: "17 8 * * *"
-  timezone: "Australia/Sydney"
-```
-
-[Step 5](#5-set-your-time-zone-and-delivery-time) covers changing it. Keep
-`timezone` here and in `topics.json` the same, so the date in the email matches
-the day it's sent. GitHub adjusts for daylight saving, and
-[crontab.guru](https://crontab.guru) helps with cron syntax.
-
-**The email can arrive hours after the time you set.** GitHub starts a
-scheduled run when it has room, not at the time written in the file. Across
-this project's first 18 scheduled runs, from 15 September to 2 October 2026,
-every run started between 110 and 208 minutes late, and the delay was growing.
-Each run then took only 3 to 11 minutes, so the time is lost before the script
-starts. GitHub's documentation says scheduled runs are delayed at busy times,
-and that the start of each hour is the busiest. The exact cause here is still
-being tested. [When the email arrives](HOW-IT-WORKS.md#when-the-email-arrives)
-has the figures and what has been tried.
-
-Each run's log says how late it started and when it sent. Look for the line
-that begins `Timing:` near the end. Runs you start yourself from the **Actions**
-tab have no scheduled time, so they show no lateness.
-
-To get the email at the same time each day, start the run earlier and let it
-wait:
-
-1. In the workflow, set the schedule earlier than you want the email. Allow
-   the longest start delay you see in the logs plus half an hour for the run
-   itself.
-2. In `topics.json`, add `"deliver_at": "08:00"` to `settings`, using the time
-   you want the email, in your `timezone`.
-
-A run that finishes before `deliver_at` waits and then sends. A run that
-finishes after it sends at once and logs how late it was. For example, with
-`cron: "0 5 * * *"` and `"deliver_at": "08:00"`, the run starts some time after
-5:00, writes the briefings, and sends at 8:00 if it's ready by then.
-
-Things to know:
-
-- **The wait is capped at 3 hours.** A run that is ready more than 3 hours
-  before `deliver_at` sends after 3 hours, which is early, and says so in the
-  log. Starts that are hours late rarely reach the cap, so a schedule up to
-  about 4 hours before `deliver_at` can work.
-- **The wait uses Actions minutes.** It's free in a public repo. In a private
-  repo it counts against your plan's monthly minutes, and a run that waits an
-  hour a day uses about 30 hours a month.
-- **Manual runs never wait.** **Run workflow** sends as soon as the digest is
-  ready, whatever `deliver_at` says.
-- **The news is as old as the start, not the delivery time.** A run that starts
-  at 5:00 and sends at 8:00 holds stories from before 5:00.
-- **The window follows the schedule.** With `deliver_at` set, `lookback_hours`
-  counts back from the scheduled start and not the real one, so a day with a late
-  start doesn't leave a gap after the day before.
-- **The job's time limit is 215 minutes,** which is the longest run plus the
-  longest wait. Raise it if you raise the cap.
+GitHub schedules the monitor for 08:15 Taipei time. It sends eligible updates
+after the preview and history steps finish. The RSS workflows in this repository
+send when a manual run finishes preparing the email.
+[Monitor verification steps](#run-the-monitor-on-github)
 
 ### The weekly edition
 
-Every Sunday a second email reviews the week in each topic. It has:
+The weekly RSS email reviews the week in each topic. It has:
 
 - **The week in brief:** three or four sentences on what mattered most.
 - **Threads:** the stories that ran on two or more days. Each one says how the
@@ -401,9 +341,9 @@ Every Sunday a second email reviews the week in each topic. It has:
 
 The weekly email is written from the week's daily emails, not from the feeds.
 Each daily run keeps a copy of its digest for 14 days. The **Weekly News
-Digest** workflow starts each time a scheduled daily run finishes. It reads
-those copies and sends on the day you set. On the other days it stops after a
-minute and sends nothing.
+Digest** workflow reads those copies when you start it from **Actions**. If
+you leave **Send this week's edition now** unchecked, it sends only on the day
+set in `topics.json`.
 
 The settings go in the `weekly` block at the end of `topics.json`:
 
@@ -421,7 +361,7 @@ The settings go in the `weekly` block at the end of `topics.json`:
 | `day` | The day it's sent, such as `"Saturday"`. The day is in your `timezone`. |
 | `max_threads` | The most threads each topic can have. The default is 3. |
 | `email_subject_prefix` | Optional. Text before the dates in the subject line. The default is `Weekly Digest`. |
-| `deliver_at` | Optional. A time such as `"10:00"`. The weekly run waits until then to send, as the daily one does. |
+| `deliver_at` | Optional for deployments that schedule the weekly RSS script. The scheduled run waits until this local time. |
 | `skip_daily` | Optional. `true` sends no daily email on the weekly day, so you get one email that morning. That day's stories still go into the weekly. |
 
 Things to know:
@@ -438,9 +378,6 @@ Things to know:
 - **To send it now,** open **Weekly News Digest** in the **Actions** tab and
   click **Run workflow**. With **Send this week's edition now** ticked, it
   sends on any day. A run by hand never waits for `deliver_at`.
-- **Reruns don't send it twice.** Only the first attempt of a scheduled daily
-  run starts the weekly. A daily run you start by hand doesn't start it, but
-  its digest is still read.
 - **It uses the same free allowance** as the daily email, from the same
   Gemini key. In a private repo it uses about a minute of Actions time each
   day, and more on the weekly day.
@@ -551,16 +488,16 @@ The log has a line such as `[error] telegram failed:` with the reason.
 
 ### It worked once but doesn't run every morning
 
-In the **Actions** tab, click **Daily News Digest**. If a banner says the
+In the **Actions** tab, click **AI Daily Digest Monitor**. If a banner says the
 workflow is disabled, click **Enable workflow**. GitHub disables scheduled
 workflows in new forks, and in public repos after 60 days without activity,
 which [step 7](#7-let-the-keepalive-job-push) prevents.
 
 ### It arrives hours after the time I set
 
-GitHub starts scheduled runs late, by up to a few hours. The run's log shows how
-late in its `Timing:` line, and [delivery time](#delivery-time) explains how to
-have the email arrive at a set time.
+GitHub can delay scheduled runs. Check the monitor run's start time in the
+**Actions** tab and its delivery result in Sheets.
+[GitHub schedule events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
 ### Gmail rejects the sign-in
 
@@ -587,9 +524,8 @@ dead.
 ### No weekly email arrived
 
 In the **Actions** tab, click **Weekly News Digest**. If a banner says the
-workflow is disabled, click **Enable workflow**. Open the latest run. If it
-was skipped, the daily run before it was started by hand or was a rerun.
-Otherwise open the **Run weekly edition** step:
+workflow is disabled, click **Enable workflow**. Open the latest manual run
+and check the **Run weekly edition** step:
 
 - `Nothing to send` means today isn't the `day` in the `weekly` block. Check
   the day and your `timezone`.

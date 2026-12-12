@@ -1,14 +1,7 @@
 name: Daily News Digest
 
 on:
-  schedule:
-    # 8:17 AM in Sydney every day. Cron uses UTC unless a timezone is set,
-    # and with one set GitHub keeps the local time across daylight saving.
-    # The 17 is on purpose. GitHub delays scheduled runs most at the start of
-    # an hour, and "0 8 * * *" started every run 110 to 208 minutes late. See
-    # HOW-IT-WORKS.md, "When the email arrives".
-    - cron: "17 8 * * *"
-      timezone: "Australia/Sydney"
+  # The monitor owns scheduled delivery to RECIPIENT_EMAIL.
   workflow_dispatch: {}   # manual run from the Actions tab
 
 jobs:
@@ -46,13 +39,6 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-          # The cron entry that started a scheduled run, empty for a manual
-          # one. The script works out from it when the run was due, to log
-          # how late it started and to know when to send.
-          DIGEST_SCHEDULE: ${{ github.event.schedule }}
-          # Only needed if the schedule's own timezone differs from the one in
-          # topics.json, such as a UTC cron entry with no timezone key.
-          # DIGEST_SCHEDULE_TZ: "UTC"
         run: python digest.py
 
       # The script saves what it sent to saved-digests/ once the email has

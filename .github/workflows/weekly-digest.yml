@@ -1,14 +1,8 @@
 name: Weekly News Digest
 
 # The weekly edition is written from the digests the daily workflow saves as
-# "daily-digest" artifacts, not from the feeds. It starts each time a daily
-# run finishes, so that day's file is already saved. digest.py only sends on
-# the day set in the "weekly" block of topics.json, and does nothing on the
-# others.
+# "daily-digest" artifacts. Start it after the daily runs you want to include.
 on:
-  workflow_run:
-    workflows: ["Daily News Digest"]
-    types: [completed]
   workflow_dispatch:   # manual run from the Actions tab
     inputs:
       any_day:
@@ -23,13 +17,6 @@ permissions:
 
 jobs:
   send-weekly:
-    # A daily run started by hand, or a rerun of a scheduled one, also ends
-    # here. Only the first attempt of a scheduled daily run starts the weekly,
-    # so a rerun can't send the week twice.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.event == 'schedule' &&
-       github.event.workflow_run.run_attempt == 1)
     runs-on: ubuntu-latest
     # The download takes a minute or two, the model budget is 15 minutes
     # (TOTAL_BUDGET), and a run can wait up to 3 hours for the weekly

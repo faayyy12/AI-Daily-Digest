@@ -1,6 +1,9 @@
 name: AI Daily Digest Monitor
 
 on:
+  schedule:
+    - cron: '15 8 * * *'
+      timezone: 'Asia/Taipei'
   workflow_dispatch:
     inputs:
       send_email:
@@ -52,7 +55,9 @@ jobs:
         run: python -m digestlib.monitor_history --audit monitor-output/live/verdicts.json
 
       - name: Send monitor email
-        if: ${{ success() && inputs.send_email }}
+        if: >-
+          ${{ success() && (github.event_name == 'schedule' ||
+              (github.event_name == 'workflow_dispatch' && inputs.send_email)) }}
         env:
           GOOGLE_SHEETS_CREDENTIALS_JSON: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS_JSON }}
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
