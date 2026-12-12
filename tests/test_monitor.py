@@ -45,8 +45,12 @@ def test_sample_cli_preserves_original_link_and_logs_all_verdicts(monkeypatch, t
                               "included": 1, "classification_errors": 0}
     relevant, irrelevant, uncertain = audit["articles"]
     assert relevant["date_status"] == "estimated"
+    assert relevant["published"] == "2026-12-10T09:30:00+08:00"
     assert relevant["evidence_passage"] == 1
+    assert irrelevant["date_status"] == "estimated"
+    assert irrelevant["published"] == "2026-12-10"
     assert uncertain["date_status"] == "unavailable"
+    assert uncertain["published"] is None
     assert audit["skipped"][0]["reason"] == "duplicate"
     assert audit["skipped"][0]["article_id"] == relevant["article_id"]
     assert relevant["included"] and not irrelevant["included"] and not uncertain["included"]
@@ -177,6 +181,145 @@ def test_links_dates_and_escaped_text(tmp_path, fixture_data):
     assert "<img" not in html and "<script>" not in html
 
 
+def test_rfc_tavily_dates_apply_exact_taipei_lookback(tmp_path, fixture_data):
+    fixture_data["as_of"] = "2026-12-12T12:57:37+08:00"
+    first, second = fixture_data["search"].values()
+    first[0]["published_date"] = "Wed, 09 Dec 2026 14:20:12 GMT"
+    first[1]["published_date"] = "Wed, 09 Dec 2026 04:57:36 GMT"
+    second[1]["published_date"] = "Wed, 32 Dec 2026 14:20:12 GMT"
+    expired = fixture_data["classification"]["verdicts"].pop(1)
+
+    code, audit, html = run_fixture(tmp_path, fixture_data)
+
+    assert code == 0 and audit["outcome"] == "Complete"
+    valid, invalid = audit["articles"]
+    assert valid["published"] == "2026-12-09T14:20:12+00:00"
+    assert valid["date_status"] == "estimated"
+    assert valid["published"] in html
+    assert invalid["link"] == second[1]["url"]
+    assert invalid["published"] is None and invalid["date_status"] == "unavailable"
+    [skipped] = [item for item in audit["skipped"] if item["reason"] == "outside_lookback"]
+    assert skipped["article_id"] == expired["article_id"]
+
+
+@pytest.mark.parametrize("platform_evidence", [
+    "EverFocus 提供建構於 NVIDIA Jetson 模組之上的強固型直流供電平台。",
+    "NVIDIA Jetson、EverFocus 與 EyePick 加速工業機器人部署。",
+])
+def test_replay_includes_signed_mou_but_excludes_undated_lead_and_2024_deployment(
+    tmp_path, fixture_data, platform_evidence,
+):
+    fixture_data["as_of"] = "2026-12-12T12:57:37+08:00"
+    first, second = fixture_data["search"].values()
+    examples = [
+        ("IEI and DEKRA", "威強電宣布，與DEKRA德凱正式簽署數位信任與產品資安策略合作備忘錄。",
+         {"verdict": "relevant", "reason": "A signed industrial computing security agreement.",
+          "summary": "威強電 signed a security testing MoU with DEKRA德凱.", "evidence_passage": 1}),
+        ("PANCREASaver deployment", "地端 Edge AI 伺服器背景運作，2024 年導入臺大醫院臨床使用。",
+         {"verdict": "relevant", "reason": "A specific deployment of an edge AI diagnostic system.",
+          "summary": "仲智數位健康 deployed its PANCREASaver system at National Taiwan University Hospital.",
+          "evidence_passage": 1}),
+        ("EverFocus lead", platform_evidence,
+         {"verdict": "relevant", "reason": "EverFocus partnered with EyePick for industrial robot deployment.",
+          "summary": "EverFocus deployed a rugged Jetson-based platform to accelerate industrial robot deployment.",
+          "evidence_passage": 1}),
+    ]
+    first.clear()
+    second.clear()
+    verdicts = []
+    for number, (title, evidence, row) in enumerate(examples, 1):
+        url = f"https://news.example/story-{number}"
+        first.append({"title": title, "url": url, "content": evidence,
+                      "published_date": "Fri, 11 Dec 2026 03:00:00 GMT"})
+        verdicts.append(dict(row, article_id=hashlib.sha256(url.encode()).hexdigest()))
+    fixture_data["classification"] = {"verdicts": verdicts}
+
+    code, audit, html = run_fixture(tmp_path, fixture_data)
+
+    assert code == 0 and audit["outcome"] == "Complete"
+    assert audit["freshness_counts"] == {"fresh": 0, "stale": 1, "unknown": 1}
+    iei, hospital, everfocus = audit["articles"]
+    assert iei["freshness"] == everfocus["freshness"] == "unknown"
+    assert iei["event_date"] is everfocus["event_date"] is None
+    assert iei["verdict"] == "relevant" and iei["included"]
+    assert everfocus["verdict"] == "insufficient_evidence" and not everfocus["included"]
+    assert hospital["verdict"] == "relevant" and not hospital["included"]
+    assert hospital["freshness"] == "stale" and hospital["event_date"] == "2024"
+    assert hospital["event_date_passage"] == 1 and hospital["event_date_evidence"] == examples[1][1]
+    assert "IEI and DEKRA" in html and "EverFocus lead" not in html and "PANCREASaver deployment" not in html
+
+
+def test_platform_description_can_include_a_confirmed_deployment(tmp_path, fixture_data):
+    first = next(iter(fixture_data["search"].values()))
+    first[0]["content"] = ("The supplier provides an industrial edge AI platform and has deployed it at "
+                          "the customer's Taoyuan plant for visual inspection.")
+    fixture_data["classification"]["verdicts"][0].update(
+        summary="The supplier deployed its platform at the customer's Taoyuan plant.",
+        reason="The source describes a confirmed deployment at an identified site.",
+    )
+
+    code, audit, _ = run_fixture(tmp_path, fixture_data)
+
+    candidate = audit["articles"][0]
+    assert code == 0 and candidate["verdict"] == "relevant" and candidate["included"]
+
+
+@pytest.mark.parametrize(("evidence", "event_date", "freshness"), [
+    ("The supplier demonstrated an older device in 2024; On December 10, 2026, the supplier launched the FE-410.",
+     "2026-12-10", "fresh"),
+    ("In 2024, the supplier demonstrated an older device; the supplier launched the FE-410.", None, "unknown"),
+    ("In 2024, the supplier launched the FE-310; the supplier launched the FE-410.", None, "unknown"),
+    ("Publication date: December 10, 2026; the supplier launched the FE-410.", None, "unknown"),
+    ("On December 10, 2026, the FE-410 had not been launched.", None, "unknown"),
+    ("On December 9, 2026, the supplier launched the FE-410.", "2026-12-09", "unknown"),
+])
+def test_omitted_event_date_needs_a_clear_link_to_the_event(tmp_path, fixture_data, evidence, event_date, freshness):
+    fixture_data["as_of"] = "2026-12-12T12:57:37+08:00"
+    first = next(iter(fixture_data["search"].values()))
+    first[0]["content"] = evidence
+    fixture_data["classification"]["verdicts"][0].update(
+        summary="The supplier launched the FE-410.", evidence_passage=1,
+    )
+
+    code, audit, _ = run_fixture(tmp_path, fixture_data)
+
+    assert code == 0 and audit["outcome"] == "Complete"
+    candidate = audit["articles"][0]
+    assert candidate["event_date"] == event_date and candidate["freshness"] == freshness
+    assert candidate["event_date_passage"] == (1 if event_date else None)
+    assert candidate["event_date_evidence"] == (evidence if event_date else None)
+    assert candidate["included"]
+
+
+@pytest.mark.parametrize(("event_date", "evidence", "passage", "recorded", "freshness"), [
+    ("2026-12-09T14:18:00+08:00", "On 2026-12-09T14:18:00+08:00, the supplier announced the launch.",
+     1, True, "fresh"),
+    ("2026-12-09T04:57:36Z", "The supplier announced the launch on 2026-12-09 04:57:36Z.",
+     1, True, "stale"),
+    ("2026-12-09", "On December 9, 2026, the supplier announced the launch.", 1, True, "unknown"),
+    ("2024", "Publication date: December 9, 2024; the supplier discussed the launch.", 1, False, "unknown"),
+    ("2024", "The supplier announced the launch in 2024.", 99, False, "unknown"),
+    ("2024-12-09", "The supplier announced the launch in 2024.", 1, False, "unknown"),
+])
+def test_event_date_precision_and_numbered_evidence(tmp_path, fixture_data, event_date, evidence,
+                                                   passage, recorded, freshness):
+    fixture_data["as_of"] = "2026-12-12T12:57:37+08:00"
+    first = next(iter(fixture_data["search"].values()))
+    first[0]["content"] = evidence + " [...] " + first[0]["content"]
+    match = fixture_data["classification"]["verdicts"][0]
+    match.update(evidence_passage=2, event_date=event_date, event_date_passage=passage)
+
+    code, audit, _ = run_fixture(tmp_path, fixture_data)
+
+    assert code == 0 and audit["outcome"] == "Complete"
+    candidate = audit["articles"][0]
+    assert candidate["verdict"] == "relevant"
+    assert candidate["event_date"] == (event_date if recorded else None)
+    assert candidate["event_date_evidence"] == (evidence if recorded else None)
+    assert candidate["freshness"] == freshness
+    assert candidate["included"] is (freshness != "stale")
+
+
 def test_report_limit_prefers_dated_matches(tmp_path, fixture_data):
     config = tmp_path / "topic.json"
     topic = json.loads((ROOT / "monitor-topic.json").read_text(encoding="utf-8"))
@@ -218,10 +361,17 @@ def test_live_request_shapes_and_original_link(monkeypatch, tmp_path, fixture_da
             return FakeResponse(payload={"results": results if json["query"] == next(iter(queries)) else []})
 
         assert url.endswith("/test-model:generateContent") and headers["x-goog-api-key"]
+        instructions = json["systemInstruction"]["parts"][0]["text"]
+        assert "A signed MoU or agreement with named" in instructions
+        assert "a list of companies and their technical roles does not establish" in instructions
+        assert "actual use by a named customer" in instructions
         assert json["generationConfig"]["responseMimeType"] == "application/json"
         schema = json["generationConfig"]["responseSchema"]
         assert schema["required"] == ["verdicts"]
-        assert schema["properties"]["verdicts"]["items"]["properties"]["evidence_passage"]["type"] == "INTEGER"
+        verdict_fields = schema["properties"]["verdicts"]["items"]["properties"]
+        assert verdict_fields["evidence_passage"]["type"] == "INTEGER"
+        assert verdict_fields["event_date"]["type"] == "STRING"
+        assert verdict_fields["event_date_passage"]["type"] == "INTEGER"
         fields = json["contents"][0]["parts"][0]["text"]
         return verdict_response(fields)
 

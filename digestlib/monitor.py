@@ -4,14 +4,16 @@ import hashlib
 import json
 import os
 import re
+from calendar import month_abbr, month_name, monthrange
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 import requests
-from dateutil.parser import isoparse
+from dateutil.parser import isoparse, parse
 
 from digestlib import models
 from digestlib.feeds import _web_link
@@ -23,8 +25,52 @@ EXCERPT_CHARS = 1200
 TAVILY_URL = "https://api.tavily.com/search"
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
 VERDICTS = ("relevant", "irrelevant", "insufficient_evidence")
+FRESHNESS = ("fresh", "stale", "unknown")
 TRACKING_KEYS = {"fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid", "igshid"}
 PASSAGE_BREAK = re.compile(r"\s*\[\.\.\.\]\s*|(?<=[.!?])\s+|(?<=[。！？])(?![。！？」』”’）])\s*")
+EVENT_DATE = re.compile(r"\d{4}(?:-\d{2}(?:-\d{2})?)?")
+EVENT_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::(?P<seconds>\d{2}))?(?:Z|[+-]\d{2}:\d{2})")
+PUBLICATION_LABEL = re.compile(
+    r"\b(?:published|posted|updated|copyright|publication date)\b|發布日期|發佈日期|刊登日期|更新日期|©",
+    re.IGNORECASE,
+)
+EVENT_ACTION = re.compile(
+    r"(?P<launch>推出|發表|發布|發佈|上市|\b(?:launched|released|unveiled)\b)"
+    r"|(?P<partnership>簽署|簽訂|\bsigned\b)"
+    r"|(?P<deployment>導入|部署|啟用|上線|\b(?:deployed|went live)\b)",
+    re.IGNORECASE,
+)
+MONTH_NAMES = "|".join((*month_name[1:], *month_abbr[1:]))
+ENGLISH_EVENT_DATE = re.compile(
+    rf"(?:on (?P<iso>{EVENT_TIMESTAMP.pattern}|\d{{4}}-\d{{2}}-\d{{2}})"
+    rf"|on (?P<calendar>(?:{MONTH_NAMES}) \d{{1,2}},? \d{{4}})|in (?P<year>\d{{4}})),\s+"
+    r"(?P<subject>[^,;.!?]{1,120})\s+",
+    re.IGNORECASE,
+)
+CHINESE_EVENT_DATE = re.compile(
+    r"(?:於|在)?\s*(?P<year>\d{4})\s*年\s*(?:(?P<month>\d{1,2})\s*月\s*"
+    r"(?:(?P<day>\d{1,2})\s*[日號]\s*)?)?(?:正式|已)?\s*",
+)
+NONACTUAL_EVENT = re.compile(
+    r"\b(?:not|never|plans?|expected|scheduled|will|could|would|may|might)\b",
+    re.IGNORECASE,
+)
+PARTNERSHIP_OR_DEPLOYMENT = re.compile(
+    r"合作|夥伴|導入|部署|\b(?:partner\w*|collaborat\w*|deploy\w*|rollout)\b", re.IGNORECASE,
+)
+PLATFORM_DESCRIPTION = re.compile(
+    r"(?:加速|促進|有助於)[^。！？；]{0,30}(?:部署|導入)|提供[^。！？；]{0,80}平台"
+    r"|(?:說明|描述|介紹)[^。！？；]{0,40}架構|\b(?:reference|proposed) architecture\b"
+    r"|\b(?:accelerat\w*|enabl\w*|facilitat\w*)\b[^.!?;]{0,60}\bdeployments?\b"
+    r"|\bprovides?\b[^.!?;]{0,100}\bplatforms?\b",
+    re.IGNORECASE,
+)
+CONFIRMED_EVENT = re.compile(
+    r"(?:正式|已|\d{4}\s*年\s*)(?:推出|發表|導入|部署|啟用|上線)|推出|發表|簽署|簽訂|(?:部署|導入)於"
+    r"|\b(?:launched|unveiled|signed|formed a partnership|went live|(?:has|have|had) deployed"
+    r"|deployed (?:at|by|in|to))\b",
+    re.IGNORECASE,
+)
 
 VERIFIED_COMPANY_NAMES = (
     # https://tw1.shuttle.com/Investors/Contact
@@ -46,6 +92,8 @@ VERDICT_SCHEMA = {
                     "reason": {"type": "STRING"},
                     "summary": {"type": "STRING"},
                     "evidence_passage": {"type": "INTEGER"},
+                    "event_date": {"type": "STRING"},
+                    "event_date_passage": {"type": "INTEGER"},
                 },
                 "required": ["article_id", "verdict", "reason"],
             },
@@ -63,11 +111,32 @@ verdict. For a relevant verdict, give a one-sentence summary of the update and
 return the number of the passage from that same article that best supports the
 verdict as the integer evidence_passage. The summary and reason must both be
 supported by the supplied text. Use no outside knowledge or invented details.
+When the topic includes launches, partnerships, and customer deployments, any
+one of those events can qualify on its own. A signed MoU or agreement with named
+parties and a stated industrial computing purpose can qualify, including for
+security testing or compliance of computing platforms. It needs no product
+launch or customer rollout. A platform description, a reference architecture,
+or a list of companies and their technical roles does not establish any of
+these events. A deployment needs evidence of actual use by a named customer or
+at an identified site. Do not infer a partnership from compatible products or
+infer a customer deployment from a potential use case. Use insufficient_evidence
+when the subject fits the topic but the passage does not establish an event.
+A heading saying companies accelerate deployment is a statement of purpose.
+Look for an actual agreement, launch, or rollout in the source passage.
 In both fields, default to company names as written in the title or cited
 passage, even when writing in English. Use an English alias only if the same
 article identifies it. Never borrow a company name from a different candidate.
-Omit summary and evidence_passage for other verdicts. If validation_errors is
-provided, use the error for each article_id to correct that verdict."""
+For relevant articles, use event_date and event_date_passage only when a numbered
+passage explicitly dates the same launch, partnership, or deployment described in
+the summary. Check the selected evidence passage for an explicit date, including
+a year alone. Use the event or announcement date at its stated precision: YYYY,
+YYYY-MM, YYYY-MM-DD, or an ISO timestamp with offset when explicitly supplied.
+For retrospective coverage, use the date the event happened. Omit both fields
+when only a page publication or update date is given, the wording is relative,
+or the event date is unknown. Do not infer missing parts of a date.
+Omit summary, evidence_passage, and event fields for other verdicts. If
+validation_errors is provided, use the error for each article_id to correct
+that verdict."""
 
 
 def _load_object(path):
@@ -84,6 +153,111 @@ def _text(value):
 
 def _source_passages(excerpt):
     return [passage.strip() for passage in PASSAGE_BREAK.split(excerpt) if passage.strip()]
+
+
+def _numbered_passage(excerpt, number):
+    passages = _source_passages(excerpt)
+    if type(number) is int and 1 <= number <= len(passages):
+        return passages[number - 1]
+    return ""
+
+
+def _event_date_is_supported(raw_date, parsed, passage):
+    """Check that the passage contains the claimed date at the claimed precision."""
+    year = f"{parsed.year:04d}"
+    if EVENT_TIMESTAMP.fullmatch(raw_date):
+        pattern = re.escape(raw_date[:10]) + "[T ]" + re.escape(raw_date[11:])
+    elif len(raw_date) == 4:
+        pattern = year
+    else:
+        month = rf"0?{parsed.month}" if parsed.month < 10 else str(parsed.month)
+        named_month = rf"(?:{month_name[parsed.month]}|{month_abbr[parsed.month]}\.?)"
+        year_month = rf"{year}(?:[-/.]|\s*年\s*){month}"
+        if len(raw_date) == 7:
+            pattern = rf"{year_month}|{named_month}\s+(?:\d{{1,2}},?\s+)?{year}|\d{{1,2}}\s+{named_month}\s+{year}"
+        else:
+            day = rf"0?{parsed.day}" if parsed.day < 10 else str(parsed.day)
+            pattern = (rf"{year_month}(?:[-/.]|\s*月\s*){day}|{named_month}\s+{day},?\s+{year}"
+                       rf"|{day}\s+{named_month}\s+{year}")
+    for match in re.finditer(rf"(?<![A-Za-z0-9])(?:{pattern})(?![A-Za-z0-9])", passage, re.IGNORECASE):
+        prefix = re.split(r"[;；。！？|]|(?<=\.)\s+", passage[:match.start()])[-1]
+        if not PUBLICATION_LABEL.search(prefix):
+            return True
+    return False
+
+
+def _event_fields(article, row):
+    raw_date = _text(row.get("event_date"))
+    number = row.get("event_date_passage")
+    if not raw_date:
+        number = row.get("evidence_passage")
+        raw_date = _date_from_evidence(_numbered_passage(article["excerpt"], number),
+                                       _text(row.get("summary")))
+    if not (EVENT_DATE.fullmatch(raw_date) or EVENT_TIMESTAMP.fullmatch(raw_date)):
+        return {}
+    evidence = _numbered_passage(article["excerpt"], number)
+    try:
+        parsed = isoparse(raw_date)
+    except (ValueError, OverflowError):
+        return {}
+    if not _event_date_is_supported(raw_date, parsed, evidence):
+        return {}
+    return {"event_date": raw_date, "event_date_passage": number, "event_date_evidence": evidence}
+
+
+def _date_from_evidence(evidence, summary):
+    """Recover an omitted date only from an unambiguous, dated event clause."""
+    actions = list(EVENT_ACTION.finditer(evidence))
+    if len(actions) != 1:
+        return ""
+    action = actions[0]
+    if not any(match.lastgroup == action.lastgroup for match in EVENT_ACTION.finditer(summary)):
+        return ""
+
+    # Require a leading date in the action's clause. A date elsewhere in the
+    # passage could belong to a founding, demonstration, or other update.
+    lead = re.split(r"[;；。！？、，|]", evidence[:action.start()])[-1].lstrip()
+    if match := CHINESE_EVENT_DATE.fullmatch(lead):
+        date = match["year"]
+        for part in (match["month"], match["day"]):
+            if part is not None:
+                date += f"-{int(part):02d}"
+        return date
+    if match := ENGLISH_EVENT_DATE.fullmatch(lead):
+        if NONACTUAL_EVENT.search(match["subject"]):
+            return ""
+        if calendar := match["calendar"]:
+            try:
+                return parse(calendar).date().isoformat()
+            except (ValueError, OverflowError):
+                return ""
+        return match["iso"] or match["year"]
+    return ""
+
+
+def _event_freshness(raw_date, cutoff, as_of):
+    if not raw_date:
+        return "unknown"
+    try:
+        start = isoparse(raw_date)
+        timestamp = EVENT_TIMESTAMP.fullmatch(raw_date)
+        if timestamp:
+            end = start + timedelta(seconds=1 if timestamp["seconds"] else 60)
+        else:
+            start = start.replace(tzinfo=as_of.tzinfo)
+            if len(raw_date) == 4:
+                end = start.replace(year=start.year + 1)
+            elif len(raw_date) == 7:
+                end = start + timedelta(days=monthrange(start.year, start.month)[1])
+            else:
+                end = start + timedelta(days=1)
+    except (ValueError, OverflowError):
+        return "unknown"
+    if end <= cutoff:
+        return "stale"
+    if cutoff <= start and end - timedelta(microseconds=1) <= as_of:
+        return "fresh"
+    return "unknown"
 
 
 def _load_topic(path):
@@ -195,7 +369,10 @@ def _prepare_article(result, query, cutoff, as_of):
     try:
         published = isoparse(raw_date)
     except (ValueError, OverflowError):
-        published = None
+        try:
+            published = parsedate_to_datetime(raw_date)
+        except (TypeError, ValueError, OverflowError):
+            published = None
     date_label, outside_window = None, False
     if published is not None:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_date):
@@ -213,6 +390,8 @@ def _prepare_article(result, query, cutoff, as_of):
         "date_status": "estimated" if date_label else "unavailable",
         "excerpt": _text(result.get("content"))[:EXCERPT_CHARS],
         "verdict": None, "included": False,
+        "event_date": None, "event_date_passage": None, "event_date_evidence": None,
+        "freshness": "unknown",
     }, outside_window
 
 
@@ -229,10 +408,10 @@ def _relevant_fields(article, row, *, allow_fixture_quotes):
         return {"summary": summary, "evidence": evidence}
 
     number = row.get("evidence_passage")
-    passages = _source_passages(article["excerpt"])
-    if type(number) is not int or not 1 <= number <= len(passages):
+    evidence = _numbered_passage(article["excerpt"], number)
+    if not evidence:
         raise ValueError("Relevant verdict must cite an available passage number from the article")
-    return {"summary": summary, "evidence_passage": number, "evidence": passages[number - 1]}
+    return {"summary": summary, "evidence_passage": number, "evidence": evidence}
 
 
 def _check_company_attribution(title, evidence, *, summary, reason):
@@ -242,6 +421,11 @@ def _check_company_attribution(title, evidence, *, summary, reason):
         for field, text in (("summary", summary), ("reason", reason)):
             if match := company.search(text):
                 raise ValueError(f"Company name {match[0]!r} in {field} is unsupported by the title or cited passage")
+
+
+def _cites_only_platform_description(evidence, summary, reason):
+    return (PARTNERSHIP_OR_DEPLOYMENT.search(f"{summary} {reason}")
+            and PLATFORM_DESCRIPTION.search(evidence) and not CONFIRMED_EVENT.search(evidence))
 
 
 def _validate_verdicts(articles, reply, errors, *, allow_fixture_quotes=False):
@@ -270,7 +454,12 @@ def _validate_verdicts(articles, reply, errors, *, allow_fixture_quotes=False):
                         fields = _relevant_fields(article, row, allow_fixture_quotes=allow_fixture_quotes)
                         _check_company_attribution(article["title"], fields["evidence"],
                                                    summary=fields["summary"], reason=reason)
-                        article.update(fields)
+                        if _cites_only_platform_description(fields["evidence"], fields["summary"], reason):
+                            verdict = "insufficient_evidence"
+                            reason = "The cited passage describes a platform or intended use without confirming an event."
+                        else:
+                            article.update(fields)
+                            article.update(_event_fields(article, row))
                 except ValueError as failure:
                     error = str(failure)
                 else:
@@ -350,6 +539,8 @@ def _collect(topic, fixture, as_of, tavily_key, model, errors):
         _validate_verdicts(candidates, reply, classification_errors, allow_fixture_quotes=fixture is not None)
         if fixture is None and reply is not None:
             _retry_invalid_verdicts(topic, candidates, model, classification_errors)
+        for article in candidates:
+            article["freshness"] = _event_freshness(article["event_date"], cutoff, as_of)
         errors.extend(classification_errors)
     return searches, list(articles.values()), skipped
 
@@ -382,7 +573,9 @@ def preview(config_path=None, fixture_path=None, output_dir=None):
         searches, articles, skipped = _collect(topic, fixture, as_of, tavily_key, model, errors)
 
     counts = Counter(article["verdict"] for article in articles if article["verdict"] is not None)
-    matches = sorted((article for article in articles if article["verdict"] == "relevant"),
+    relevant = [article for article in articles if article["verdict"] == "relevant"]
+    freshness = Counter(article["freshness"] for article in relevant)
+    matches = sorted((article for article in relevant if article["freshness"] != "stale"),
                      key=lambda article: article["published"] is None)
     included = matches[:topic["report_limit"]]
     for article in included:
@@ -401,6 +594,7 @@ def preview(config_path=None, fixture_path=None, output_dir=None):
         "sample_data": fixture is not None, "model": model, "outcome": outcome,
         "counts": {**{verdict: counts[verdict] for verdict in VERDICTS},
                    "included": len(included), "classification_errors": len(articles) - sum(counts.values())},
+        "freshness_counts": {status: freshness[status] for status in FRESHNESS},
         "searches": searches, "articles": articles, "skipped": skipped, "errors": errors,
     }
     folder = Path(output_dir or "monitor-output")
