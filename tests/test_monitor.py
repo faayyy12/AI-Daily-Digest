@@ -1,12 +1,14 @@
 import hashlib
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import digest
 from conftest import FakeResponse, gemini_reply
-from digestlib import models, monitor
+from digestlib import models, monitor, newsrooms
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -414,3 +416,80 @@ def test_missing_live_credentials_get_a_failed_preview(monkeypatch, tmp_path):
     assert audit["outcome"] == "Failed" and not audit["searches"]
     assert {e["message"] for e in audit["errors"]} == {"Missing TAVILY_API_KEY", "Missing GEMINI_API_KEY"}
     assert "Failed" in html
+
+
+@pytest.mark.parametrize("source, listing, marker", [
+    ("EdgeCortix", '<p>December 10, 2026</p><h3><a href="/en/press/launch">Launch</a></h3>', '<main>'),
+    ("Advantech", '<a href="/zh-tw/resources/news/launch" class="ui-card__link"></a>'
+     '<span class="item__date">12/10/2026</span>', '<div class="ui-article__body">'),
+    ("IEI", '<a href="/tw/news/con_show.php?cid=123" class="abs-link"></a>'
+     '<div class="news-date-box"><p>Dec 10, 2026</p></div>', '<section class="news-content body">'),
+])
+def test_newsroom_listing_follows_article_link_for_evidence(monkeypatch, source, listing, marker):
+    listing_url = newsrooms.LISTINGS[source][0]
+    canonical = f"https://{listing_url.split('/')[2]}/canonical-launch"
+    excerpt = "The supplier launched the Edge One industrial computer."
+
+    def get(url):
+        if url == listing_url:
+            return SimpleNamespace(text=listing)
+        assert url.startswith(f"https://{listing_url.split('/')[2]}/")
+        return SimpleNamespace(text=f"<h1>Edge One launch</h1>{marker}<p>{excerpt}</p>", url=canonical)
+
+    monkeypatch.setattr(newsrooms, "_get", get)
+    as_of = datetime.fromisoformat("2026-12-12T12:57:37+08:00")
+    results, errors = newsrooms.fetch_newsroom(source, as_of - timedelta(hours=72), as_of, 1200)
+    assert not errors
+    assert results == [{"url": canonical, "title": "Edge One launch", "published_date": "2026-12-10",
+                        "content": excerpt}]
+
+
+def test_newsroom_rss_prefers_article_text_and_keeps_publication_day(monkeypatch):
+    url = "https://www.neousys-tech.com/en/news/press-room/2026/launch"
+    feed = f"""<rss version="2.0"><channel><title>Press Room</title>
+    <item><title>Edge One launch</title><link>{url}</link>
+    <pubDate>Fri, 11 Dec 2026 00:06:48 +0800</pubDate><description>Short teaser</description></item>
+    </channel></rss>"""
+    text = "On December 10, 2026, the supplier launched Edge One."
+
+    def get(link):
+        if link == newsrooms.NEOUSYS_RSS:
+            return SimpleNamespace(content=feed.encode())
+        assert link == url
+        return SimpleNamespace(text=f'<div itemprop="articleBody"><p>{text}</p></div>', url=url)
+
+    monkeypatch.setattr(newsrooms, "_get", get)
+    as_of = datetime.fromisoformat("2026-12-12T12:57:37+08:00")
+    results, errors = newsrooms.fetch_newsroom("Neousys", as_of - timedelta(hours=72), as_of, 1200)
+    assert not errors
+    assert results == [{"url": url, "title": "Edge One launch", "published_date": "2026-12-11", "content": text}]
+
+
+def test_opt_in_merges_newsroom_results_and_logs_source_errors(monkeypatch, tmp_path):
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("TAVILY_API_KEY", "test-key")
+    monkeypatch.setattr(models, "GEMINI_API_KEY", "test-key")
+    first, second = monitor._load_topic(ROOT / "monitor-topic.json")["queries"]
+    base = {"url": "https://example.com/launch", "title": "Edge One", "content": "Industry launch."}
+    extra = {"url": "https://example.com/new-partner", "title": "New agreement", "content": "Signed a partnership."}
+    monkeypatch.setattr(monitor, "_search", lambda query, *_: [base] if query == first else [])
+
+    def fetch(source, *_):
+        if source == "Advantech":
+            return [dict(base, url=base["url"] + "?utm_source=news"), extra], []
+        raise ValueError("Newsroom request failed")
+
+    def classify(_, candidates, model):
+        return {"verdicts": [{"article_id": row["article_id"], "verdict": "irrelevant", "reason": "No match"}
+                             for row in candidates]}
+
+    monkeypatch.setattr(monitor, "fetch_newsroom", fetch)
+    monkeypatch.setattr(monitor, "_classify", classify)
+    assert monitor.preview(output_dir=tmp_path, newsrooms=True) == 0
+    audit, _ = read_output(tmp_path)
+    assert audit["outcome"] == "Partial results"
+    assert [row["query"] for row in audit["searches"]] == [first, second]
+    assert [row["link"] for row in audit["articles"]] == [base["url"], extra["url"]]
+    assert audit["articles"][1]["retrieval"] == "newsroom"
+    assert audit["skipped"][0]["reason"] == "duplicate"
+    assert [row["stage"] for row in audit["errors"]] == ["newsroom"] * 3

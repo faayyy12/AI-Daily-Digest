@@ -347,6 +347,32 @@ def test_monitor_keeps_history_and_artifacts_when_a_failed_preview_writes_files(
 # The keepalive job
 # --------------------------------------------------------------------------
 
+def test_newsroom_workflow_is_a_manual_preview_with_only_search_credentials():
+    workflow = load_workflow("newsroom-preview.yml")
+    assert workflow["on"] == {"workflow_dispatch": None}
+    assert workflow["permissions"] == {"contents": "read"}
+    assert set(workflow["jobs"]) == {"preview"}
+    job = workflow["jobs"]["preview"]
+    assert "env" not in workflow and "env" not in job
+    checkout, setup, install, run, upload = job["steps"]
+    assert checkout["with"]["persist-credentials"] is False
+    assert setup["with"]["python-version"] == "3.12"
+    assert install["run"] == "python -m pip install -r requirements.txt"
+    assert [step for step in job["steps"] if "env" in step] == [run]
+    assert run["env"] == {
+        name: f"${{{{ secrets.{name} }}}}" for name in ("TAVILY_API_KEY", "GEMINI_API_KEY")
+    }
+    directory = "monitor-output/newsroom-preview"
+    assert run["run"] == f"python scripts/newsroom_pilot.py --output-dir {directory}"
+    assert (ROOT / "scripts/newsroom_pilot.py").is_file()
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert set(upload["with"]["path"].splitlines()) == {
+        f"{directory}/report.md", f"{directory}/summary.json", f"{directory}/*/review-needed.json",
+        *(f"{directory}/*/{variant}/{filename}" for variant in ("tavily-only", "tavily-plus-newsrooms")
+          for filename in ("preview.html", "verdicts.json")),
+    }
+
+
 def test_keepalive_has_permission_to_push_and_syncs_before_committing(keepalive_workflow):
     assert keepalive_workflow["permissions"]["contents"] == "write"
     script = "\n".join(s.get("run", "") for s in steps(keepalive_workflow, "keepalive"))

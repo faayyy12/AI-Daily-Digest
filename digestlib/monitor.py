@@ -17,6 +17,7 @@ from dateutil.parser import isoparse, parse
 
 from digestlib import models
 from digestlib.feeds import _web_link
+from digestlib.newsrooms import NEWSROOMS, fetch_newsroom
 from digestlib.render import build_monitor_html
 
 
@@ -490,12 +491,36 @@ def _retry_invalid_verdicts(topic, candidates, model, errors):
     _validate_verdicts(pending, reply, errors)
 
 
-def _collect(topic, fixture, as_of, tavily_key, model, errors):
+def _add_candidates(results, query, cutoff, as_of, articles, skipped, errors, *, stage):
+    invalid = 0
+    for index, result in enumerate(results, 1):
+        try:
+            article, outside_window = _prepare_article(result, query, cutoff, as_of)
+        except (ValueError, OverflowError) as error:
+            invalid += 1
+            errors.append({"stage": stage, "query": query, "result": index, "message": str(error)})
+            continue
+        article_id = article["article_id"]
+        if outside_window or article_id in articles:
+            entry = {"query": query, "link": article["link"], "article_id": article_id,
+                     "reason": "outside_lookback" if outside_window else "duplicate"}
+            if stage == "newsroom":
+                entry["retrieval"] = stage
+            skipped.append(entry)
+        else:
+            if stage == "newsroom":
+                article["retrieval"] = stage
+            articles[article_id] = article
+    return invalid
+
+
+def _collect(topic, fixture, as_of, tavily_key, model, errors, *, newsrooms=False):
     try:
         cutoff = as_of - timedelta(hours=topic["lookback_hours"])
     except OverflowError:
         raise ValueError("lookback_hours exceeds the supported date range") from None
     searches, articles, skipped = [], {}, []
+    newsroom_searches = []
     for query in topic["queries"]:
         try:
             results = (fixture["search"].get(query) if fixture is not None
@@ -508,24 +533,26 @@ def _collect(topic, fixture, as_of, tavily_key, model, errors):
             continue
 
         results = results[:RESULTS_PER_QUERY]
-        invalid = 0
-        for index, result in enumerate(results, 1):
-            try:
-                article, outside_window = _prepare_article(result, query, cutoff, as_of)
-            except (ValueError, OverflowError) as error:
-                invalid += 1
-                errors.append({"stage": "search", "query": query, "result": index, "message": str(error)})
-                continue
-            article_id = article["article_id"]
-            if outside_window or article_id in articles:
-                skipped.append({"query": query, "link": article["link"], "article_id": article_id,
-                                "reason": "outside_lookback" if outside_window else "duplicate"})
-            else:
-                articles[article_id] = article
+        invalid = _add_candidates(results, query, cutoff, as_of, articles, skipped, errors, stage="search")
         status = "success"
         if invalid:
             status = "failed" if invalid == len(results) else "partial"
         searches.append({"query": query, "status": status, "results": len(results)})
+
+    if newsrooms:
+        for source in NEWSROOMS:
+            try:
+                results, failures = fetch_newsroom(source, cutoff, as_of, EXCERPT_CHARS)
+            except ValueError as error:
+                newsroom_searches.append({"source": source, "status": "failed", "results": 0})
+                errors.append({"stage": "newsroom", "query": source, "message": str(error)})
+                continue
+            errors.extend(dict(error, stage="newsroom", query=source) for error in failures)
+            invalid = _add_candidates(results, source, cutoff, as_of, articles, skipped, errors, stage="newsroom")
+            status = "success"
+            if failures or invalid:
+                status = "partial" if len(results) > invalid else "failed"
+            newsroom_searches.append({"source": source, "status": status, "results": len(results)})
 
     if articles:
         candidates = list(articles.values())
@@ -542,13 +569,15 @@ def _collect(topic, fixture, as_of, tavily_key, model, errors):
         for article in candidates:
             article["freshness"] = _event_freshness(article["event_date"], cutoff, as_of)
         errors.extend(classification_errors)
-    return searches, list(articles.values()), skipped
+    return searches, list(articles.values()), skipped, newsroom_searches
 
 
-def preview(config_path=None, fixture_path=None, output_dir=None):
+def preview(config_path=None, fixture_path=None, output_dir=None, *, newsrooms=False):
     topic = _load_topic(config_path or "monitor-topic.json")
     taipei = ZoneInfo("Asia/Taipei")
     fixture = _load_object(fixture_path) if fixture_path is not None else None
+    if fixture is not None and newsrooms:
+        raise ValueError("The live newsroom option cannot be combined with an offline fixture")
     model, tavily_key = None, None
     errors = []
     if fixture is not None:
@@ -568,9 +597,10 @@ def preview(config_path=None, fixture_path=None, output_dir=None):
             if not _text(value):
                 errors.append({"stage": stage, "message": f"Missing {name}"})
 
-    searches, articles, skipped = [], [], []
+    searches, articles, skipped, newsroom_searches = [], [], [], []
     if not errors:
-        searches, articles, skipped = _collect(topic, fixture, as_of, tavily_key, model, errors)
+        searches, articles, skipped, newsroom_searches = _collect(
+            topic, fixture, as_of, tavily_key, model, errors, newsrooms=newsrooms)
 
     counts = Counter(article["verdict"] for article in articles if article["verdict"] is not None)
     relevant = [article for article in articles if article["verdict"] == "relevant"]
@@ -581,7 +611,7 @@ def preview(config_path=None, fixture_path=None, output_dir=None):
     for article in included:
         article["included"] = True
 
-    if not any(search["status"] != "failed" for search in searches) or (articles and not counts):
+    if not any(search["status"] != "failed" for search in searches + newsroom_searches) or (articles and not counts):
         outcome = "Failed"
     elif errors:
         outcome = "Partial results"
@@ -597,6 +627,8 @@ def preview(config_path=None, fixture_path=None, output_dir=None):
         "freshness_counts": {status: freshness[status] for status in FRESHNESS},
         "searches": searches, "articles": articles, "skipped": skipped, "errors": errors,
     }
+    if newsrooms:
+        audit["newsrooms"] = newsroom_searches
     folder = Path(output_dir or "monitor-output")
     folder.mkdir(parents=True, exist_ok=True)
     html_path, audit_path = folder / "preview.html", folder / "verdicts.json"

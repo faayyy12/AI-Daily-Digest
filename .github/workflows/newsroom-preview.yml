@@ -1,0 +1,46 @@
+name: AI Daily Digest Newsroom Preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Compare Tavily with and without newsrooms
+        env:
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python scripts/newsroom_pilot.py --output-dir monitor-output/newsroom-preview
+
+      - name: Upload newsroom comparison
+        if: ${{ !cancelled() && hashFiles('monitor-output/newsroom-preview/report.md') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: newsroom-comparison-${{ github.run_attempt }}
+          path: |
+            monitor-output/newsroom-preview/report.md
+            monitor-output/newsroom-preview/summary.json
+            monitor-output/newsroom-preview/*/review-needed.json
+            monitor-output/newsroom-preview/*/tavily-only/preview.html
+            monitor-output/newsroom-preview/*/tavily-only/verdicts.json
+            monitor-output/newsroom-preview/*/tavily-plus-newsrooms/preview.html
+            monitor-output/newsroom-preview/*/tavily-plus-newsrooms/verdicts.json
+          if-no-files-found: error
