@@ -1,0 +1,43 @@
+name: AI Daily Digest DIGITIMES Preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Compare newsroom previews with and without DIGITIMES
+        env:
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python -m scripts.digitimes_pilot monitor-output/digitimes-preview
+
+      - name: Upload DIGITIMES comparison
+        if: ${{ !cancelled() && hashFiles('monitor-output/digitimes-preview/report.md') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: digitimes-comparison-${{ github.run_attempt }}
+          path: |
+            monitor-output/digitimes-preview/report.md
+            monitor-output/digitimes-preview/*/digitimes-sources.json
+            monitor-output/digitimes-preview/*/baseline/preview.html
+            monitor-output/digitimes-preview/*/baseline/verdicts.json
+            monitor-output/digitimes-preview/*/with-digitimes*/preview.html
+            monitor-output/digitimes-preview/*/with-digitimes*/verdicts.json
+          if-no-files-found: error

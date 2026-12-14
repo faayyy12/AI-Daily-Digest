@@ -296,7 +296,7 @@ def _post_json(url, headers, body, timeout):
     return data
 
 
-def _search(query, cutoff, api_key):
+def _search(query, cutoff, api_key, *, include_domains=None):
     body = {
         "query": query,
         "search_depth": "basic",
@@ -305,6 +305,8 @@ def _search(query, cutoff, api_key):
         "include_published_date": True,
         "filter_by_published_date": False,
     }
+    if include_domains:
+        body["include_domains"] = include_domains
     return _post_json(TAVILY_URL, {"Authorization": f"Bearer {api_key}"}, body, 30).get("results")
 
 

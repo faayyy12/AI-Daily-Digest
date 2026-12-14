@@ -380,6 +380,28 @@ def test_newsroom_workflow_is_a_manual_preview_with_only_search_credentials():
     }
 
 
+def test_digitimes_preview_uses_only_previews_and_search_secrets():
+    workflow = load_workflow("digitimes-preview.yml")
+    assert workflow["on"] == {"workflow_dispatch": None}
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "env" not in workflow and "env" not in workflow["jobs"]["preview"]
+    checkout, setup, install, run, upload = steps(workflow, "preview")
+    assert checkout["with"]["persist-credentials"] is False
+    assert setup["with"]["python-version"] == "3.12"
+    assert install["run"] == "python -m pip install -r requirements.txt"
+    assert [step for step in steps(workflow, "preview") if "env" in step] == [run]
+    assert run["env"] == {
+        name: f"${{{{ secrets.{name} }}}}" for name in ("TAVILY_API_KEY", "GEMINI_API_KEY")
+    }
+    directory = "monitor-output/digitimes-preview"
+    assert run["run"] == f"python -m scripts.digitimes_pilot {directory}"
+    assert set(upload["with"]["path"].splitlines()) == {
+        f"{directory}/report.md", f"{directory}/*/digitimes-sources.json",
+        *(f"{directory}/*/{variant}/{filename}" for variant in ("baseline", "with-digitimes*")
+          for filename in ("preview.html", "verdicts.json")),
+    }
+
+
 def test_keepalive_has_permission_to_push_and_syncs_before_committing(keepalive_workflow):
     assert keepalive_workflow["permissions"]["contents"] == "write"
     script = "\n".join(s.get("run", "") for s in steps(keepalive_workflow, "keepalive"))

@@ -35,6 +35,15 @@ def sha256_json(value):
     return hashlib.sha256(normalized.encode('utf-8')).hexdigest()
 
 
+def preview_config():
+    return {
+        'topic': monitor._load_topic(ROOT / 'monitor-topic.json'),
+        'model': monitor.DEFAULT_MODEL,
+        'code_sha256': {name: hashlib.sha256((ROOT / 'digestlib' / name).read_bytes()).hexdigest()
+                        for name in ('monitor.py', 'newsrooms.py', 'models.py')},
+    }
+
+
 def capture(config, as_of):
     key = (os.getenv('TAVILY_API_KEY') or '').strip()
     if not key:
@@ -134,6 +143,7 @@ def replay(config, snapshot, folder, label, newsrooms):
         patch.dict(os.environ, {'TAVILY_API_KEY': 'saved-search', 'MONITOR_GEMINI_MODEL': model}),
         patch.object(monitor, 'datetime', ReplayClock),
         patch.object(monitor, '_search', saved_tavily),
+        patch.object(monitor, 'NEWSROOMS', tuple(snapshot['newsrooms'])),
         patch.object(monitor, 'fetch_newsroom', saved_newsroom),
         patch.object(monitor, '_post_json', gemini_only),
         patch.object(monitor, '_classify', record),
@@ -147,6 +157,7 @@ def replay(config, snapshot, folder, label, newsrooms):
         'calls': calls,
         'shared_inputs': {
             'tavily_capture_sha256': sha256_json(snapshot['tavily']),
+            'baseline_newsrooms_sha256': sha256_json({name: snapshot['newsrooms'][name] for name in monitor.NEWSROOMS}),
             'topic_sha256': sha256_json(config['topic']),
             'system_prompt_sha256': sha256_json(monitor.SYSTEM),
             'response_schema_sha256': sha256_json(monitor.VERDICT_SCHEMA),
@@ -178,16 +189,14 @@ def main():
     if not (monitor.models.GEMINI_API_KEY or '').strip():
         raise SystemExit('Missing GEMINI_API_KEY')
 
-    fingerprints = {name: hashlib.sha256((ROOT / 'digestlib' / name).read_bytes()).hexdigest()
-                    for name in ('monitor.py', 'newsrooms.py', 'models.py')}
+    current_config = preview_config()
     series_config = output / 'series.json'
     if series_config.exists():
         config = read(series_config)
-        if config['code_sha256'] != fingerprints:
+        if config['code_sha256'] != current_config['code_sha256']:
             raise SystemExit('The pilot code changed since window 1. The saved three-window comparison requires the same prompt and filters.')
     else:
-        config = {'topic': monitor._load_topic(ROOT / 'monitor-topic.json'),
-                  'model': monitor.DEFAULT_MODEL, 'code_sha256': fingerprints}
+        config = current_config
         write(series_config, config)
     folder = output / now.date().isoformat()
     captured = folder / 'capture.json'
