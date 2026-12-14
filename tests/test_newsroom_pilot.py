@@ -36,6 +36,8 @@ def test_preview_runner_shares_capture_and_writes_both_audits(tmp_path, monkeypa
     monkeypatch.setattr(monitor, "_search", search)
     monkeypatch.setattr(monitor, "fetch_newsroom", fetch)
     monkeypatch.setattr(monitor, "_post_json", post)
+    (tmp_path / "neousys-reachability.md").write_text("## Neousys reachability\n\nHTTP 403\n", encoding="utf-8")
+    (tmp_path / "fixed-cutoff.xml").write_text("<testsuites/>", encoding="utf-8")
     assert pilot.main() == 0
     assert len(searches) == 2 and set(searches.values()) == {1}
     assert newsroom_reads == Counter(monitor.NEWSROOMS)
@@ -60,7 +62,10 @@ def test_preview_runner_shares_capture_and_writes_both_audits(tmp_path, monkeypa
     assert shared_inputs[0] == shared_inputs[1]
     assert shared_inputs[0]["tavily_capture_sha256"] == pilot.sha256_json(capture["tavily"])
     assert shared_inputs[0]["system_prompt_sha256"] == pilot.sha256_json(monitor.SYSTEM)
-    assert "pending manual source review" in (tmp_path / "report.md").read_text(encoding="utf-8")
+    report = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "pending manual source review" in report
+    assert "## Neousys reachability\n\nHTTP 403" in report
+    assert "[Fixed-cutoff YunTech regression results](fixed-cutoff.xml)" in report
 
     assert pilot.main() == 0
     assert len(prompts) == 2 and sum(searches.values()) == 2

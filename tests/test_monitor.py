@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 
@@ -493,3 +494,92 @@ def test_opt_in_merges_newsroom_results_and_logs_source_errors(monkeypatch, tmp_
     assert audit["articles"][1]["retrieval"] == "newsroom"
     assert audit["skipped"][0]["reason"] == "duplicate"
     assert [row["stage"] for row in audit["errors"]] == ["newsroom"] * 3
+
+
+YUNTECH_ARTICLE = "https://www.advantech.com/zh-tw/resources/news/" + quote(
+    "雲科攜手研華打造智慧邊緣ai實驗室，每年培育逾200人次人才"
+)
+YUNTECH_PASSAGE = (
+    "在教育部支持下，國立雲林科技大學與研華共建「智慧邊緣運算 AI 實驗室」，12 月 11 日揭牌，"
+    "預計每年培育逾 200 人次。"
+)
+
+
+def test_newsroom_preview_excludes_lab_already_open_before_taipei_cutoff(monkeypatch, tmp_path):
+    as_of = datetime.fromisoformat("2026-12-14T21:14:11+08:00")
+    monkeypatch.setattr(monitor, "datetime", SimpleNamespace(now=lambda tz: as_of.astimezone(tz)))
+    monkeypatch.setenv("TAVILY_API_KEY", "test-key")
+    monkeypatch.setattr(models, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(monitor, "_search", lambda *_: [])
+    examples = [
+        (YUNTECH_ARTICLE, "YunTech lab", YUNTECH_PASSAGE,
+         "Advantech and National Yunlin University of Science and Technology opened an edge AI laboratory.",
+         "2026-12-11"),
+        ("https://example.com/fresh", "Fresh event",
+         "On December 12, 2026, a Taiwanese supplier launched the FE-420 industrial edge AI computer.",
+         "A Taiwanese supplier launched the FE-420 industrial edge AI computer.", "2026-12-12"),
+        ("https://example.com/cutoff-day", "Date-only event",
+         "On December 11, 2026, a Taiwanese supplier launched the FE-421 industrial edge AI computer.",
+         "A Taiwanese supplier launched the FE-421 industrial edge AI computer.", "2026-12-11"),
+    ]
+
+    def fetch(source, cutoff, run_as_of, _):
+        assert cutoff.isoformat() == "2026-12-11T21:14:11+08:00" and run_as_of == as_of
+        if source == "Neousys":
+            raise ValueError("Newsroom returned HTTP 403")
+        if source != "Advantech":
+            return [], []
+        return [
+            dict(url=url, title=title, content=passage, published_date=day)
+            for url, title, passage, _, day in examples
+        ], []
+
+    def classify(*_):
+        return {"verdicts": [
+            dict(article_id=monitor._article_id(url)[0], verdict="relevant", summary=summary,
+                 reason=summary, evidence_passage=1, event_date=day, event_date_passage=1)
+            for url, _, _, summary, day in examples
+        ]}
+
+    monkeypatch.setattr(monitor, "fetch_newsroom", fetch)
+    monkeypatch.setattr(monitor, "_classify", classify)
+    assert monitor.preview(ROOT / "monitor-topic.json", output_dir=tmp_path, newsrooms=True) == 0
+    audit, html = read_output(tmp_path)
+    stale, fresh, ambiguous = audit["articles"]
+    assert [(r["freshness"], r["included"]) for r in audit["articles"]] == [
+        ("stale", False), ("fresh", True), ("unknown", True),
+    ]
+    assert stale["event_date"] is None
+    assert stale["event_completion_evidence"]["reported_at"] == "2026-12-11T16:47+08:00"
+    assert stale["event_completion_evidence"]["source_url"] == (
+        "https://csie.yuntech.edu.tw/index.php/newsclass/2024-03-27-07-06-58/item/1313-ai-200"
+    )
+    assert "event_completion_evidence" not in fresh and "event_completion_evidence" not in ambiguous
+    assert audit["outcome"] == "Partial results" and audit["errors"] == [
+        {"stage": "newsroom", "query": "Neousys", "message": "Newsroom returned HTTP 403"}
+    ]
+    assert "YunTech lab" not in html and "Fresh event" in html and "Date-only event" in html
+
+
+@pytest.mark.parametrize("changes, timestamp", [
+    ({}, "2026-12-11"),
+    ({}, "2026-12-11T21:14:11+08:00"),
+    ({}, "2026-12-11T21:14+08:00"),
+    ({"evidence": YUNTECH_PASSAGE.replace("12 月 11 日揭牌", "將於 12 月 11 日揭牌")}, None),
+    ({"summary": "Advantech demonstrated an unrelated industrial computer."}, None),
+    ({"link": "https://different.example/lab"}, None),
+    ({"retrieval": "tavily"}, None),
+])
+def test_completion_bound_requires_timestamp_and_same_completed_newsroom_event(monkeypatch, changes, timestamp):
+    if timestamp is not None:
+        report, = newsrooms.REVIEWED_EVENT_COMPLETIONS.values()
+        monkeypatch.setitem(report, "reported_at", timestamp)
+    article = {
+        "link": YUNTECH_ARTICLE, "evidence": YUNTECH_PASSAGE, "summary": "Advantech opened the YunTech lab.",
+        "verdict": "relevant", "retrieval": "newsroom", "event_date": None,
+    }
+    article.update(changes)
+    cutoff = datetime.fromisoformat("2026-12-11T21:14:11+08:00")
+    monitor._apply_event_freshness(article, cutoff, cutoff + timedelta(days=3))
+    assert article["freshness"] == "unknown"
+    assert "event_completion_evidence" not in article

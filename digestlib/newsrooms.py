@@ -1,8 +1,8 @@
 """Official sources for the opt-in Taiwan monitor preview."""
 
 import re
-from datetime import datetime
-from urllib.parse import urljoin, urlsplit
+from datetime import datetime, timedelta
+from urllib.parse import unquote, urljoin, urlsplit
 
 import feedparser
 import requests
@@ -35,6 +35,34 @@ NEWSROOMS = ('Neousys', *LISTINGS)
 FETCH_TIMEOUT = 12
 PARAGRAPH = re.compile(r'<p\b[^>]*>(.*?)</p>', re.IGNORECASE | re.DOTALL)
 HEADLINE = re.compile(r'<h1\b[^>]*>(.*?)</h1>', re.IGNORECASE | re.DOTALL)
+
+# Manually verified, first-party reports that describe an already completed event.
+# A page timestamp alone supplies no evidence of completion.
+REVIEWED_EVENT_COMPLETIONS = {
+    ('www.advantech.com', '/zh-tw/resources/news/雲科攜手研華打造智慧邊緣ai實驗室，每年培育逾200人次人才'): {
+        'article_clause': '國立雲林科技大學與研華共建「智慧邊緣運算AI實驗室」，12月11日揭牌，預計',
+        'summary_subject': re.compile(r'\b(?:lab|laboratory)\b|實驗室', re.IGNORECASE),
+        'source_url': 'https://csie.yuntech.edu.tw/index.php/newsclass/2024-03-27-07-06-58/item/1313-ai-200',
+        'reported_at': '2026-12-11T16:47+08:00',
+        'evidence': 'YunTech reported that the jointly built lab held its unveiling on December 11.',
+    },
+}
+
+
+def reviewed_event_completion(article, cutoff):
+    """Return first-party evidence that the cited event was complete before the cutoff."""
+    parts = urlsplit(article['link'])
+    report = REVIEWED_EVENT_COMPLETIONS.get((parts.hostname, unquote(parts.path)))
+    if parts.scheme != 'https' or report is None:
+        return None
+    passage = ''.join(article['evidence'].split())
+    if report['article_clause'] not in passage or not report['summary_subject'].search(article['summary']):
+        return None
+    reported_at = datetime.fromisoformat(report['reported_at'])
+    # The reviewed source shows time to the minute. Allow that entire minute.
+    if reported_at.utcoffset() is None or reported_at + timedelta(minutes=1) > cutoff:
+        return None
+    return {field: report[field] for field in ('source_url', 'reported_at', 'evidence')}
 
 
 def _get(url):

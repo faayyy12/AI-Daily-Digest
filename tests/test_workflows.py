@@ -354,20 +354,27 @@ def test_newsroom_workflow_is_a_manual_preview_with_only_search_credentials():
     assert set(workflow["jobs"]) == {"preview"}
     job = workflow["jobs"]["preview"]
     assert "env" not in workflow and "env" not in job
-    checkout, setup, install, run, upload = job["steps"]
+    checkout, setup, install, regression, reachability, run, upload = job["steps"]
     assert checkout["with"]["persist-credentials"] is False
     assert setup["with"]["python-version"] == "3.12"
-    assert install["run"] == "python -m pip install -r requirements.txt"
+    assert install["run"] == "python -m pip install -r requirements-dev.txt"
     assert [step for step in job["steps"] if "env" in step] == [run]
     assert run["env"] == {
         name: f"${{{{ secrets.{name} }}}}" for name in ("TAVILY_API_KEY", "GEMINI_API_KEY")
     }
     directory = "monitor-output/newsroom-preview"
+    assert regression["run"].strip() == (
+        'python -m pytest -q tests/test_monitor.py '
+        '-k "newsroom_preview_excludes_lab or completion_bound_requires_timestamp" '
+        f'--junitxml={directory}/fixed-cutoff.xml'
+    )
+    assert reachability["run"] == f"python -m scripts.check_neousys {directory}/neousys-reachability.md"
     assert run["run"] == f"python scripts/newsroom_pilot.py --output-dir {directory}"
     assert (ROOT / "scripts/newsroom_pilot.py").is_file()
     assert upload["uses"].startswith("actions/upload-artifact@")
     assert set(upload["with"]["path"].splitlines()) == {
         f"{directory}/report.md", f"{directory}/summary.json", f"{directory}/*/review-needed.json",
+        f"{directory}/fixed-cutoff.xml", f"{directory}/neousys-reachability.md",
         *(f"{directory}/*/{variant}/{filename}" for variant in ("tavily-only", "tavily-plus-newsrooms")
           for filename in ("preview.html", "verdicts.json")),
     }

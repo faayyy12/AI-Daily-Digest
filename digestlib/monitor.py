@@ -17,7 +17,7 @@ from dateutil.parser import isoparse, parse
 
 from digestlib import models
 from digestlib.feeds import _web_link
-from digestlib.newsrooms import NEWSROOMS, fetch_newsroom
+from digestlib.newsrooms import NEWSROOMS, fetch_newsroom, reviewed_event_completion
 from digestlib.render import build_monitor_html
 
 
@@ -491,6 +491,14 @@ def _retry_invalid_verdicts(topic, candidates, model, errors):
     _validate_verdicts(pending, reply, errors)
 
 
+def _apply_event_freshness(article, cutoff, as_of):
+    article["freshness"] = _event_freshness(article["event_date"], cutoff, as_of)
+    if (article["freshness"] == "unknown" and article.get("retrieval") == "newsroom"
+            and article["verdict"] == "relevant"):
+        if evidence := reviewed_event_completion(article, cutoff):
+            article.update(freshness="stale", event_completion_evidence=evidence)
+
+
 def _add_candidates(results, query, cutoff, as_of, articles, skipped, errors, *, stage):
     invalid = 0
     for index, result in enumerate(results, 1):
@@ -567,7 +575,7 @@ def _collect(topic, fixture, as_of, tavily_key, model, errors, *, newsrooms=Fals
         if fixture is None and reply is not None:
             _retry_invalid_verdicts(topic, candidates, model, classification_errors)
         for article in candidates:
-            article["freshness"] = _event_freshness(article["event_date"], cutoff, as_of)
+            _apply_event_freshness(article, cutoff, as_of)
         errors.extend(classification_errors)
     return searches, list(articles.values()), skipped, newsroom_searches
 

@@ -206,5 +206,10 @@ def summarize(root):
     if (root / 'case-notes.md').is_file():
         overview.extend(['See [case notes](case-notes.md) for the IEI–DEKRA and EdgeCortix–AENEAS diagnostics.', ''])
     report[4:4] = overview
+    if (root / 'fixed-cutoff.xml').is_file():
+        report.extend(['[Fixed-cutoff YunTech regression results](fixed-cutoff.xml)', ''])
+    reachability = root / 'neousys-reachability.md'
+    if reachability.is_file():
+        report.append(reachability.read_text(encoding='utf-8').rstrip())
     (root / 'report.md').write_text('\n'.join(report) + '\n', encoding='utf-8')
     print(f'{len(summary)} daily comparison windows saved. See {root / "report.md"}.', flush=True)

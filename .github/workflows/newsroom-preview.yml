@@ -22,7 +22,16 @@ jobs:
           python-version: "3.12"
 
       - name: Install pinned dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run the fixed-cutoff YunTech regression
+        run: >-
+          python -m pytest -q tests/test_monitor.py
+          -k "newsroom_preview_excludes_lab or completion_bound_requires_timestamp"
+          --junitxml=monitor-output/newsroom-preview/fixed-cutoff.xml
+
+      - name: Check Neousys public endpoints
+        run: python -m scripts.check_neousys monitor-output/newsroom-preview/neousys-reachability.md
 
       - name: Compare Tavily with and without newsrooms
         env:
@@ -31,13 +40,15 @@ jobs:
         run: python scripts/newsroom_pilot.py --output-dir monitor-output/newsroom-preview
 
       - name: Upload newsroom comparison
-        if: ${{ !cancelled() && hashFiles('monitor-output/newsroom-preview/report.md') != '' }}
+        if: ${{ !cancelled() && hashFiles('monitor-output/newsroom-preview/report.md', 'monitor-output/newsroom-preview/fixed-cutoff.xml') != '' }}
         uses: actions/upload-artifact@v7
         with:
           name: newsroom-comparison-${{ github.run_attempt }}
           path: |
             monitor-output/newsroom-preview/report.md
             monitor-output/newsroom-preview/summary.json
+            monitor-output/newsroom-preview/fixed-cutoff.xml
+            monitor-output/newsroom-preview/neousys-reachability.md
             monitor-output/newsroom-preview/*/review-needed.json
             monitor-output/newsroom-preview/*/tavily-only/preview.html
             monitor-output/newsroom-preview/*/tavily-only/verdicts.json
