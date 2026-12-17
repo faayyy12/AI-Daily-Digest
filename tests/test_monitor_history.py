@@ -110,6 +110,33 @@ class MonitorHistoryTests(unittest.TestCase):
             third = monitor._record(reopened, "run-3", other)
             self.assertEqual(monitor._send(reopened, third, other), "sent 1 update")
 
+    def test_send_renders_brief_from_only_the_updates_being_delivered(self):
+        credentials = dict.fromkeys(("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "RECIPIENT_EMAIL"), "mock")
+        with patch.dict(monitor.os.environ, credentials), patch.object(monitor, "_send_message") as send:
+            prior = audit(("old",))
+            prior_run = monitor._record(self.history, "prior", prior)
+            self.assertEqual(monitor._send(self.history, prior_run, prior), "sent 1 update")
+
+            data = audit(("old", "new", "excluded"), second=1)
+            data.update(outcome="Partial results", errors=[{"stage": "search"}])
+            old, new, excluded = data["articles"]
+            old["title"] = "Previously delivered headline"
+            excluded.update(title="Excluded headline", included=False)
+            new.update(title="New <camera> & prototype", summary="Connects two cameras.",
+                       source="example.com", link="https://example.com/story?a=1&b=2",
+                       published="2026-12-10T20:00:00+08:00", freshness="unknown")
+            run = monitor._record(self.history, "new", data)
+            self.assertEqual(monitor._send(self.history, run, data), "sent 1 update")
+
+        subject, html = send.call_args.args
+        self.assertEqual(subject, "Edge AI | 2026-12-11")
+        for value in ("1 story in this brief", "Partial results", "Affected stages: search",
+                      "Timing unclear", "New &lt;camera&gt; &amp; prototype", "Connects two cameras.",
+                      'href="https://example.com/story?a=1&amp;b=2"', "2026-12-10 (estimated)"):
+            self.assertIn(value, html)
+        for value in ("Previously delivered headline", "Excluded headline", "Announced a launch.", "verdicts.json"):
+            self.assertNotIn(value, html)
+
     def test_smtp_uncertainty_prevents_resend_until_confirmed(self):
         data = audit(("one",))
         run = monitor._record(self.history, "run-1", data)

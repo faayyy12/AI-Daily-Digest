@@ -146,16 +146,15 @@ def _set_state(history, run, articles, run_state, article_state):
 
 
 def _message(audit, selected):
-    from digestlib.render import build_monitor_html
+    from digestlib.render import build_monitor_email_html
 
     for name in ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "RECIPIENT_EMAIL"):
         if not os.environ.get(name, "").strip():
             raise ValueError(f"Set {name} before sending a digest")
 
-    email_audit = dict(audit, counts=dict(audit["counts"], included=len(selected)))
     topic = " ".join(audit["topic"].split())
     subject = f"{topic} | {audit['as_of'][:10]}"
-    return subject, build_monitor_html(email_audit, selected)
+    return subject, build_monitor_email_html(audit, selected)
 
 
 def _send_message(subject, html):

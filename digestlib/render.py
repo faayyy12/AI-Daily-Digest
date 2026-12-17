@@ -5,6 +5,7 @@ that keeps it under Gmail's clipping limit.
 import html
 import re
 import sys
+from datetime import date
 
 from digestlib.feeds import _web_link
 
@@ -576,6 +577,98 @@ def build_monitor_html(audit, articles):
     {notice}
     {''.join(sections)}
   </main>
+</body>
+</html>
+"""
+
+
+def _monitor_email_story(article):
+    headline = html.escape(article["title"])
+    summary = html.escape(article.get("summary") or "")
+    summary_html = f'<p style="margin:0 0 10px;font-size:15px;line-height:23px;">{summary}</p>' if summary else ""
+    label = {"unknown": "Timing unclear", "stale": "Earlier event"}.get(article.get("freshness"))
+    status_html = ""
+    if label:
+        status_html = (f'<p style="margin:0 0 8px;"><strong style="display:inline-block;'
+                       f'padding:3px 8px;background-color:#fff1d7;color:#744606;border-radius:4px;'
+                       f'font-size:13px;line-height:19px;">{label}</strong></p>')
+
+    source = html.escape(article.get("source") or "Original article")
+    link = _web_link(article.get("link"))
+    if link:
+        source = (f'<a href="{html.escape(link, quote=True)}" style="color:#086653;'
+                  f'font-weight:700;text-decoration:underline;">{source}</a>')
+    metadata = [source]
+    if published := article.get("published"):
+        metadata.append(f'Published <span style="white-space:nowrap;">{html.escape(published[:10])} (estimated)</span>')
+    if event_date := article.get("event_date"):
+        metadata.append(f'<span style="white-space:nowrap;">Event date {html.escape(event_date[:10])}</span>')
+    source_line = " &middot; ".join(metadata)
+
+    return f"""<tr>
+      <td style="padding:18px;border:1px solid #d7e2eb;border-radius:9px;overflow-wrap:anywhere;">
+        {status_html}
+        <h2 style="margin:0 0 7px;color:#172b40;font-size:19px;line-height:25px;">{headline}</h2>
+        {summary_html}
+        <p style="margin:0;color:#495e72;font-size:14px;line-height:22px;">{source_line}</p>
+      </td>
+    </tr>"""
+
+
+def build_monitor_email_html(audit, articles):
+    """Render a concise email from the monitor's already selected, validated articles."""
+    title = html.escape(audit["topic"])
+    day = date.fromisoformat(audit["as_of"][:10])
+    day_label = f"{day.day} {day:%B %Y}"
+    count = len(articles)
+    summary = _plural(count, "story in this brief", "stories in this brief") if count else "No new updates"
+    if unclear := sum(article.get("freshness") == "unknown" for article in articles):
+        summary += f" &middot; {unclear} with unclear timing"
+    notice = ""
+    if audit["outcome"] != "Complete":
+        outcome = html.escape(audit["outcome"])
+        stages = html.escape(", ".join(sorted({error["stage"] for error in audit["errors"]})))
+        notice = (f'<p style="margin:8px 0 0;color:#744606;font-size:14px;line-height:21px;">'
+                  f'<strong>{outcome}</strong> &middot; Affected stages: {stages}.</p>')
+    separator = '<tr><td height="12" style="height:12px;font-size:0;line-height:0;">&nbsp;</td></tr>'
+    stories = separator.join(_monitor_email_story(article) for article in articles)
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{title}</title>
+</head>
+<body style="margin:0;background-color:#eaf0f5;color:#354e61;font-family:{_FONT_STACK};">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#eaf0f5">
+    <tr><td align="center" style="padding:20px 10px;">
+      <!--[if mso]><table role="presentation" width="640" align="center" cellspacing="0" cellpadding="0"><tr><td><![endif]-->
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px;">
+        <tr>
+          <td bgcolor="#142c45" style="padding:23px 21px;border-top:5px solid #44c6af;overflow-wrap:anywhere;">
+            <h1 style="margin:0;color:#ffffff;font-size:26px;line-height:32px;">{title}</h1>
+            <p style="margin:9px 0 0;color:#d5e4f0;font-size:14px;line-height:21px;">{day_label} &middot; Taipei time</p>
+          </td>
+        </tr>
+        <tr>
+          <td bgcolor="#ffffff" style="padding:18px;border:1px solid #d7e2eb;border-top:0;">
+            <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+              <tr>
+                <td bgcolor="#eef9f6" style="padding:13px 16px;border-left:4px solid #208573;border-radius:5px;">
+                  <p style="margin:0;color:#142c45;font-weight:700;font-size:17px;line-height:24px;">{summary}</p>
+                  {notice}
+                </td>
+              </tr>
+              {separator if stories else ""}
+              {stories}
+            </table>
+          </td>
+        </tr>
+      </table>
+      <!--[if mso]></td></tr></table><![endif]-->
+    </td></tr>
+  </table>
 </body>
 </html>
 """
