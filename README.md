@@ -78,8 +78,13 @@ Share the target spreadsheet with the Google service account as an editor. In
 | Sheets history | `GOOGLE_SHEETS_CREDENTIALS_JSON` (service-account JSON), `GOOGLE_SHEET_ID` |
 | Scheduled and opt-in manual Gmail delivery | `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`, `RECIPIENT_EMAIL` |
 
-The monitor uses `15 8 * * *` in `Asia/Taipei` and runs on the repository's
-default branch. Scheduled runs send new eligible updates to `RECIPIENT_EMAIL`.
+The monitor is scheduled to start at 08:15 Taipei time on the default branch.
+GitHub Actions may start a scheduled run later. When new eligible stories are
+available, the monitor sends them to `RECIPIENT_EMAIL`. If all matching stories
+were already sent, or if no stories match, a successful run records
+`no_updates` in Sheets and sends no email.
+[Monitor run history](https://github.com/faayyy12/AI-Daily-Digest/actions/workflows/monitor.yml)
+
 **Daily News Digest** and **Weekly News Digest** run on demand from the Actions
 tab. [GitHub schedule events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
@@ -96,6 +101,25 @@ start it later. Download `monitor-preview-1` from the run summary and compare
 `delivery_state` and `delivery_count` columns in `Runs`. `sent` records the
 number of updates in the email accepted by SMTP. `no_updates` records zero
 eligible updates and a delivery count of `0`.
+
+## Sample monitor email
+
+This example uses fictional data from the offline monitor fixture.
+
+> **Taiwan edge AI competitor monitoring** · 11 December 2026
+>
+> **1 story in this brief · 1 with unclear timing**
+>
+> **Timing unclear**
+>
+> **Formosa Edge Systems launches a vision computer for factory inspection**
+>
+> Formosa Edge Systems launched the FE-420 to run visual inspections directly on factory production lines.
+>
+> `factorywire.example` · Published 2026-12-10 (estimated)
+
+In a live email the publisher label links to the original article. The run
+preview and verdict log retain the evidence and selection reasons.
 
 ## Setup
 
